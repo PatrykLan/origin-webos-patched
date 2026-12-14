@@ -6,6 +6,8 @@
 What the patch changes:
 - Picture compression (ETC2) is off and bigger artwork sizes are used (TMDB `w500`, Metahub `large`), so cards are sharper.
 - Old TheTVDB episode pictures (400x225) are swapped for TMDB's (`w780`, via metahub), with the TVDB picture kept as a fallback.
+- The app's own update check looks at this repository's builds instead of the official ones, so "Update" in the app
+  installs the next patched build.
 - "Force original language" also works for anime opened by `kitsu:` / `mal:` ids: the title's `imdb_id` is looked up, else Japanese.
 
 Upstream issue: https://github.com/betterstremio/origin/issues/300
