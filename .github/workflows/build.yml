@@ -1,0 +1,97 @@
+# Builds Origin's latest release with patches/origin.diff for webOS, publishes the IPK as a release and the Homebrew
+# Channel repository (apps.json) on GitHub Pages. Daily; by hand with "force" to rebuild a version already published.
+name: build
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if this version is already published
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency: build
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UP: betterstremio/origin
+      APPID: io.github.betterstremio.origin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upstream release
+        id: up
+        run: |
+          TAG=$(gh api "repos/$UP/releases/latest" --jq .tag_name)
+          V=${TAG#v}
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"; echo "v=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG-patched" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "${{ inputs.force }}" != true ]; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"; echo "$TAG-patched is already published"
+          fi
+      - name: Source with the patch
+        if: steps.up.outputs.skip != '1'
+        run: |
+          git clone --quiet --depth 1 --branch "${{ steps.up.outputs.tag }}" "https://github.com/$UP" "$RUNNER_TEMP/src"
+          cd "$RUNNER_TEMP/src"
+          git apply --verbose "$GITHUB_WORKSPACE/patches/origin.diff" || {
+            echo "::error::patches/origin.diff does not apply to ${{ steps.up.outputs.tag }}: the patch needs updating"; exit 1; }
+      - name: Toolchain, webOS SDK, official files, placeholder keys
+        if: steps.up.outputs.skip != '1'
+        working-directory: ${{ runner.temp }}/src
+        env:
+          ORIGIN_BUILD: ${{ runner.temp }}/ob
+        run: bash tools/ci/setup.sh zig webos-sdk official && bash tools/ci/keys.sh
+      - name: P2P engine from the official IPK
+        if: steps.up.outputs.skip != '1'
+        run: |
+          V=${{ steps.up.outputs.v }}; T=$RUNNER_TEMP/eng; mkdir -p "$T"; cd "$T"
+          gh release download "${{ steps.up.outputs.tag }}" -R "$UP" -p "${APPID}_${V}_arm.ipk"
+          ar x "${APPID}_${V}_arm.ipk" data.tar.gz
+          tar -xzf data.tar.gz --wildcards "*usr/palm/applications/$APPID/libsbengine.so"
+          echo "ENGINE=$T/usr/palm/applications/$APPID/libsbengine.so" >> "$GITHUB_ENV"
+      - name: IPK
+        if: steps.up.outputs.skip != '1'
+        working-directory: ${{ runner.temp }}/src
+        env:
+          ORIGIN_BUILD: ${{ runner.temp }}/ob
+          OUT: ${{ runner.temp }}/dist
+        run: bash packaging/webos/pack.sh && ls -l "$OUT"
+      - name: Release
+        if: steps.up.outputs.skip != '1'
+        run: |
+          TAG=${{ steps.up.outputs.tag }}-patched
+          IPK=$(ls "$RUNNER_TEMP"/dist/*.ipk)
+          gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" "$IPK" -R "$GITHUB_REPOSITORY" --title "Origin ${{ steps.up.outputs.v }} (patched)" \
+            --notes "Origin [${{ steps.up.outputs.tag }}](https://github.com/$UP/releases/tag/${{ steps.up.outputs.tag }}) with [patches/origin.diff](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/patches/origin.diff)."
+      - name: Homebrew Channel repository (GitHub Pages)
+        if: steps.up.outputs.skip != '1'
+        run: |
+          IPK=$(ls "$RUNNER_TEMP"/dist/*.ipk); NAME=$(basename "$IPK")
+          SHA=$(sha256sum "$IPK" | cut -c1-64)
+          OWNER=${GITHUB_REPOSITORY%%/*}; REPO=${GITHUB_REPOSITORY#*/}
+          BASE="https://${OWNER,,}.github.io/$REPO"
+          curl -fsSL https://betterstremio.github.io/webos/apps.json -o up.json
+          curl -fsSL https://betterstremio.github.io/webos/icon.png -o icon.png
+          python3 - "$BASE" "https://github.com/$GITHUB_REPOSITORY/releases/download/${{ steps.up.outputs.tag }}-patched/$NAME" "$SHA" "${{ steps.up.outputs.v }}" <<'PY'
+          import json, sys, os
+          base, url, sha, v = sys.argv[1:]
+          d = json.load(open("up.json"))
+          p = [x for x in d["packages"] if x["id"] == os.environ["APPID"]][0]
+          m = p["manifest"]
+          m.update(version=v, ipkUrl=url, ipkHash={"sha256": sha}, iconUri=base + "/icon.png",
+                   sourceUrl="https://github.com/" + os.environ["GITHUB_REPOSITORY"],
+                   releaseNotes="Origin " + v + " with patches/origin.diff (sharper pictures, TMDB episode stills, original audio for anime ids).")
+          p.update(iconUri=base + "/icon.png", manifestUrl=base + "/api/apps/" + m["id"] + "/manifest.json",
+                   shortDescription=p["shortDescription"] + " Patched build.")
+          os.makedirs("site/api/apps/" + m["id"], exist_ok=True)
+          json.dump({"paging": {"page": 1, "count": 1, "maxPage": 1, "itemsTotal": 1}, "packages": [p]}, open("site/apps.json", "w"), indent=2)
+          json.dump(m, open("site/api/apps/" + m["id"] + "/manifest.json", "w"), indent=2)
+          PY
+          cp icon.png site/; touch site/.nojekyll
+          cd site && git init -q -b gh-pages && git add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Origin ${{ steps.up.outputs.v }} (patched)"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY" gh-pages

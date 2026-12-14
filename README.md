@@ -1,0 +1,26 @@
+# Origin for webOS, patched
+
+[Origin](https://github.com/betterstremio/origin) (GPL-3.0) for LG webOS TVs, with one local patch on top:
+[patches/origin.diff](patches/origin.diff). Unofficial and not affiliated with the Origin project, Stremio or Nuvio.
+
+What the patch changes:
+- Picture compression (ETC2) is off and bigger artwork sizes are used (TMDB `w500`, Metahub `large`), so cards are sharper.
+- Old TheTVDB episode pictures (400x225) are swapped for TMDB's (`w780`, via metahub), with the TVDB picture kept as a fallback.
+- "Force original language" also works for anime opened by `kitsu:` / `mal:` ids: the title's `imdb_id` is looked up, else Japanese.
+
+Upstream issue: https://github.com/betterstremio/origin/issues/300
+
+## How it is built
+`.github/workflows/build.yml` runs every day. When Origin has a new release, it checks out that tag, applies the patch,
+builds the IPK with the project's own scripts (`tools/ci/setup.sh`, `packaging/webos/pack.sh`) and the P2P engine taken
+from the official IPK, and publishes it as a release here plus a Homebrew Channel repository on GitHub Pages:
+
+    https://patryklan.github.io/origin-webos-patched/apps.json
+
+If the patch no longer applies or the build fails, nothing is published and the previous version stays.
+
+Builds use placeholder app keys: Nuvio sign-in does not work, and there is no built-in TMDB key (put your own in
+Settings, or in `tmdb.key` in the app's data folder).
+
+## Source and licence
+The source of each build is the upstream tag named in its release plus `patches/origin.diff`. GPL-3.0, see [LICENSE](LICENSE).

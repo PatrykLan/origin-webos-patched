@@ -1,0 +1,221 @@
+diff --git a/src/core/recs.c b/src/core/recs.c
+index 50c57ba..e27c024 100644
+--- a/src/core/recs.c
++++ b/src/core/recs.c
+@@ -18,7 +18,7 @@
+ #include <string.h>
+ #include <time.h>
+ 
+-#define IMG_P "https://image.tmdb.org/t/p/w342"
++#define IMG_P "https://image.tmdb.org/t/p/w500" /* local patch: was w342 */
+ #define IMG_B "https://image.tmdb.org/t/p/w1280"
+ #define RESULT_AGE (12 * 3600)
+ #define INFLIGHT \
+diff --git a/src/core/stremio.c b/src/core/stremio.c
+index 4d92c22..154bbe5 100644
+--- a/src/core/stremio.c
++++ b/src/core/stremio.c
+@@ -1224,6 +1224,30 @@ int sb_live_search_available(void) {
+   return available;
+ }
+ 
++
++/* local patch: TVDB's old episode pictures are 400x225. TMDB's still of the same episode, through metahub, is used
++   instead: the IMDb id is the episode's own ("tt123:2:5") or else the title's imdb_id with the episode's season and number.
++   Returns 1 when out was filled */
++int sb_tvdb_ep_upgrade(const char *thumb, const char *vid, const char *imdb, int season, int episode, const char *size,
++                       char *out, size_t cap) {
++  if (!thumb || !strstr(thumb, "artworks.thetvdb.com/banners/") || strstr(thumb, "/v4/") || !strstr(thumb, "episodes/"))
++    return 0;
++  char tt[32] = "";
++  int se = -1, ep = -1;
++  if (vid && !strncmp(vid, "tt", 2) && sscanf(vid, "%31[^:]:%d:%d", tt, &se, &ep) == 3) {
++  } else if (imdb && !strncmp(imdb, "tt", 2) && strlen(imdb) < sizeof tt) {
++    snprintf(tt, sizeof tt, "%s", imdb);
++    se = season;
++    ep = episode;
++  }
++  if (!tt[0] || se < 0 || ep <= 0)
++    return 0;
++  snprintf(out, cap, "https://episodes.metahub.space/%s/%d/%d/%s.jpg", tt, se, ep, size);
++  static int logged;
++  if (logged++ < 5)
++    fprintf(stderr, "[patch] episode still %s -> %s\n", thumb, out);
++  return 1;
++}
+ /* ---- pictures ------------------------------------------------------------------------------ */
+ const char *sb_poster_of(const Item *it, char *buf, size_t cap) {
+   if (it->poster[0]) {
+diff --git a/src/core/stremio.h b/src/core/stremio.h
+index 8b1092c..5a1ba85 100644
+--- a/src/core/stremio.h
++++ b/src/core/stremio.h
+@@ -234,4 +234,5 @@ int sb_stream_subs(const Stream *s, SubEntry **out);
+ 
+ /* ---- search ---- */
+ unsigned sb_suggest(const char *q, void (*cb)(ItemList *list, char names[6][128], int nnames, void *ud), void *ud);
++int sb_tvdb_ep_upgrade(const char *thumb, const char *vid, const char *imdb, int season, int episode, const char *size, char *out, size_t cap);
+ #endif
+diff --git a/src/platform/webos/target.h b/src/platform/webos/target.h
+index 26c06d5..e52ff6e 100644
+--- a/src/platform/webos/target.h
++++ b/src/platform/webos/target.h
+@@ -9,13 +9,14 @@
+ #define SB_HAS_CAST 1 /* the cast receiver */
+ #define SB_HAS_DTS 1 /* DTS and TrueHD converted on the device (libsbdts) */
+ #define SB_GL_ES 1
++#define SB_IMG_HIQ 1 /* local patch: sharper posters and card pictures (a 4K TV with 2.6 GB) */
+ #define SB_POINTER 1 /* the Magic Remote's pointer: rows hold still under it (board.c) */
+ #define SB_TV_PACER 1 /* the loop paces itself and finds the panel's refresh rate */
+ #define SB_WEBOS 1
+ #define SB_CACHE_MB 80 /* the partition is shared with every app's install, but has ~465 MB free; the cache was already at 66 MB of 40 because pruning runs only at start, and the compressed copies are bigger than JPEG */
+ #define SB_SYS_JPEG 1 /* the TV has libjpeg.so.62 (libjpeg-turbo): JPEGs decoded scaled (ui/jpegscale.c) */
+ #define SB_IMG_BUDGET_MB 40 /* the TVs have little memory to spare */
+-#define SB_TEX_COMPRESS 1 /* pictures kept as ETC1/ETC2 textures where the GPU takes them (ui/etc.c) */
++#define SB_TEX_COMPRESS 0 /* local patch: was 1 (ETC2 made cards soft) */
+ #define SB_VTX_CLIENT_ARRAYS 1 /* the driver maps new memory for every buffer update */
+ #define SB_SDL_QUEUE_BY_NAME 1 /* older TVs have an SDL without the audio queue */
+ #define SB_720_FULLSCREEN 1 /* 720p drawing goes to a fullscreen window, which the TV scales */
+diff --git a/src/screens/board.c b/src/screens/board.c
+index f2e052f..3c85cfb 100644
+--- a/src/screens/board.c
++++ b/src/screens/board.c
+@@ -3363,9 +3363,7 @@ static const char *card_art(Row *r, const Item *it, int near, char *buf, size_t
+   const TmdbLoc *L = tmdb_loc(it->type, it->id, 1);
+   if (L && L->poster && L->poster[0]) {
+     snprintf(buf, cap, "%s", L->poster);
+-    char *p = strstr(buf, "/t/p/w500/");
+-    if (p)
+-      memcpy(p, "/t/p/w342/", 10);
++    /* local patch: the translated poster stays at w500 (was cut to w342) */
+     return buf;
+   }
+   if (!L)
+diff --git a/src/screens/detail.c b/src/screens/detail.c
+index 5ec57ae..9465a61 100644
+--- a/src/screens/detail.c
++++ b/src/screens/detail.c
+@@ -954,6 +954,7 @@ typedef struct {
+   float tagW;
+   const char *ov;
+   char rel[64], src[512], tag[96], title[300], info[160], ovb[300];
++  char alt[512]; /* local patch: the addon's own still, when src was swapped for TMDB's */
+ } EpRec;
+ static struct {
+   int ok;
+@@ -1116,7 +1117,10 @@ static void ep_make(EpRec *r, int i) {
+   int season = (int)js_num(v, "season", -1);
+   r->src[0] = 0;
+   const char *th = js_str(v, "thumbnail", NULL);
+-  if (th && *th)
++  r->alt[0] = 0;
++  if (sb_tvdb_ep_upgrade(th, js_str(v, "id", ""), js_str(D.meta, "imdb_id", NULL), season, r->epNum, "w780", r->src, sizeof r->src))
++    snprintf(r->alt, sizeof r->alt, "%s", th); /* local patch: TMDB's still in place of TVDB's small one, that one kept */
++  else if (th && *th)
+     snprintf(r->src, sizeof r->src, "%s", th);
+   else if (sb_is_imdb(ID()) && season >= 0)
+     snprintf(r->src, sizeof r->src, "https://episodes.metahub.space/%s/%d/%d/w780.jpg", ID(), season, r->epNum);
+@@ -1129,7 +1133,7 @@ static void ep_make(EpRec *r, int i) {
+       if (e) {
+         char rest[512];
+         snprintf(rest, sizeof rest, "%s", e);
+-        snprintf(p, sizeof r->src - (p - src), "w400%s", rest);
++        snprintf(p, sizeof r->src - (p - src), "w780%s", rest); /* local patch: was w400 */
+       }
+     }
+   }
+@@ -1367,6 +1371,11 @@ static void adopt(void) {
+   D.pend = NULL;
+   D.locDone = 0;
+   audiolang_prefetch(D.p.it.type, ID()); /* (Force original language: known before the streams are) */
++  { /* local patch: an anime id has no lookup: its IMDb id is asked for instead, so the player knows it in time */
++    const char *im = D.meta ? js_str(D.meta, "imdb_id", NULL) : NULL;
++    if (im && !strncmp(im, "tt", 2) && strncmp(ID(), "tt", 2))
++      audiolang_prefetch(D.p.it.type, im);
++  }
+   const TmdbLoc *L = tmdb_loc(D.p.it.type, ID(), 0);
+   if (L) {
+     tmdb_apply_meta(D.meta, L);
+@@ -2140,6 +2149,11 @@ static void draw_ep(int i, float x, float y) {
+   /* stills cut to the card with their corners once (the plain image program draws them) */
+   GLuint t = src[0] ? img_get_shaped(src, (int)TW, (int)TH, 18, 1) : 0;
+   int fb = !src[0] || img_shaped_failed(src, (int)TW, (int)TH, 18, 1);
++  if (fb && r->alt[0]) { /* local patch: TMDB had no still: the addon's own */
++    src = r->alt;
++    t = img_get_shaped(src, (int)TW, (int)TH, 18, 1);
++    fb = img_shaped_failed(src, (int)TW, (int)TH, 18, 1);
++  }
+   if (ph_hold() && !fb)
+     t = 0;
+   float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
+diff --git a/src/screens/player.c b/src/screens/player.c
+index 1db1d95..e60cd78 100644
+--- a/src/screens/player.c
++++ b/src/screens/player.c
+@@ -2365,7 +2365,18 @@ static void audio_read(AudioTracks *a) {
+    an original language that comes in later never switches the sound mid-film */
+ static int want_order(const char *out[4]) {
+   if (!P.langsSet) {
+-    audiolang_for(P.type, P.id, P.langPri, P.langFb);
++    /* local patch: an anime id (kitsu:, mal:) has no lookup: the title's IMDb id from its details, else Japanese */
++    const char *lid = P.id;
++    const char *im = P.meta ? js_str(P.meta, "imdb_id", NULL) : NULL;
++    if (strncmp(P.id, "tt", 2) && strncmp(P.id, "tmdb:", 5) && strncmp(P.id, "anilist:", 8) && im && !strncmp(im, "tt", 2))
++      lid = im;
++    audiolang_for(P.type, lid, P.langPri, P.langFb);
++    if (audiolang_auto() && audiolang_force() && (!strncmp(P.id, "kitsu:", 6) || !strncmp(P.id, "mal:", 4)) &&
++        !strcmp(P.langPri, store_get("defaultAudioTrack", "eng"))) {
++      snprintf(P.langFb, sizeof P.langFb, "%s", P.langPri);
++      snprintf(P.langPri, sizeof P.langPri, "jpn");
++    }
++    fprintf(stderr, "[patch] audio wanted %s then %s (id %s, looked up as %s)\n", P.langPri, P.langFb, P.id, lid);
+     P.langsSet = 1;
+   }
+   int n = 0;
+diff --git a/src/screens/revpanel.c b/src/screens/revpanel.c
+index 4eb869d..0eaa924 100644
+--- a/src/screens/revpanel.c
++++ b/src/screens/revpanel.c
+@@ -77,7 +77,7 @@ static struct {
+   /* laid out once per change (the answers, the language, the library, what is opened): never per frame */
+   unsigned lay, rvVer, lg, lv;
+   int layExp, laySel;
+-  char tag[64], chip[MAXSW][40], title[300], info[200], syn[1100], still[512], logo[512], spost[160];
++  char tag[64], chip[MAXSW][40], title[300], info[200], syn[1100], still[512], stillAlt[512] /* local patch */, logo[512], spost[160];
+   int logoOn, layLogo;
+   int synN, synMax, nShown;
+   const RevTile *tiles[6];
+@@ -544,7 +544,10 @@ static void layout(void) {
+     snprintf(R.info, sizeof R.info, "%s%s%s", rt, rt[0] && d[0] ? "  \xc2\xb7  " : "", d);
+     snprintf(R.syn, sizeof R.syn, "%s", js_str(v, "overview", js_str(v, "description", "")));
+     const char *th = js_str(v, "thumbnail", NULL);
+-    if (th && *th)
++    R.stillAlt[0] = 0;
++    if (sb_tvdb_ep_upgrade(th, js_str(v, "id", ""), js_str(m, "imdb_id", NULL), R.season, R.episode, "w780", R.still, sizeof R.still))
++      snprintf(R.stillAlt, sizeof R.stillAlt, "%s", th); /* local patch */
++    else if (th && *th)
+       snprintf(R.still, sizeof R.still, "%s", th);
+     else if (sb_is_imdb(R.it.id))
+       snprintf(R.still, sizeof R.still, "https://episodes.metahub.space/%s/%d/%d/w780.jpg", R.it.id, R.season,
+@@ -1112,6 +1115,8 @@ static void draw_left(float x, float top, int rtl) {
+     float u0 = 0, v0 = 0, u1 = 1, v1 = 1, rad = 0;
+     if (R.still[0] && is_ep()) {
+       t = img_get_shaped(R.still, 589, 331, 18, 1);
++      if (!t && R.stillAlt[0] && img_shaped_failed(R.still, 589, 331, 18, 1)) /* local patch: TMDB had none */
++        t = img_get_shaped(R.stillAlt, 589, 331, 18, 1);
+     } /* the episode list's own cut of the still */
+     else if (R.still[0]) {
+       float asp;
+diff --git a/src/screens/similar.c b/src/screens/similar.c
+index ac94414..b8b7040 100644
+--- a/src/screens/similar.c
++++ b/src/screens/similar.c
+@@ -458,7 +458,7 @@ static void tm_publish(void) {
+     snprintf(it->id, sizeof it->id, "%s", tt);
+     snprintf(it->type, sizeof it->type, "%s", c->kind == 't' ? "series" : "movie");
+     snprintf(it->name, sizeof it->name, "%s", c->title);
+-    snprintf(it->poster, sizeof it->poster, "https://image.tmdb.org/t/p/w342%s", c->poster);
++    snprintf(it->poster, sizeof it->poster, "https://image.tmdb.org/t/p/w500%s", c->poster);
+     if (c->backdrop[0])
+       snprintf(it->background, sizeof it->background, "https://image.tmdb.org/t/p/w1280%s", c->backdrop);
+     else
