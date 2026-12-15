@@ -38,6 +38,27 @@ index 645c6ad..82ec3d6 100644
  int app_pointer_menu(float x, float y); /* a desktop's right button: the card menu there (1), or nothing to show (0) */
  void app_menu_key(void); /* the keyboard's menu key: the focused card's menu */
  int app_ptr_pressing(void); /* the OK being handled is the pointer's button, not a key */
+diff --git a/src/core/castlink.c b/src/core/castlink.c
+index 4b15e8e..51b22d9 100644
+--- a/src/core/castlink.c
++++ b/src/core/castlink.c
+@@ -47,8 +47,15 @@ static void on_play(const CastPlay *p) {
+     urls[i] = p->subs[i].url;
+     langs[i] = p->subs[i].lang;
+   }
+-  player_next_subs(urls, langs, p->nsubs);
+   player_next_art(p->title, p->poster, p->background, p->logo);
++  /* local patch: the TV picks the source as for a play from its own remote (the add-on's order), when the phone sent
++     a title it knows; the phone's link plays only when that is off or there is no id */
++  if (*p->id && strcmp(store_get("castTvPicks", "true"), "false")) {
++    fprintf(stderr, "[cast] the TV picks the source for %s\n", vid);
++    player_choose_best(type, id, vid);
++    return;
++  }
++  player_next_subs(urls, langs, p->nsubs);
+   player_play_at(&s, type, id, vid, p->pos); /* pos 0: where it was left, as a play on the TV */
+ }
+ static void on_cmd(int cmd, double pos) {
 diff --git a/src/core/recs.c b/src/core/recs.c
 index 50c57ba..e27c024 100644
 --- a/src/core/recs.c
@@ -544,6 +565,37 @@ index 4eb869d..0eaa924 100644
      } /* the episode list's own cut of the still */
      else if (R.still[0]) {
        float asp;
+diff --git a/src/screens/settings.c b/src/screens/settings.c
+index 582906c..ca4220d 100644
+--- a/src/screens/settings.c
++++ b/src/screens/settings.c
+@@ -377,7 +377,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
+ #define MAXROWS MAX_ADDON_ROWS
+ /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
+    different category do not conflict here */
+-static Setting playBase[14], playS[14];
++static Setting playBase[15], playS[15]; /* [14]: local patch, castTvPicks */
+ static Setting subsS[15];
+ static Setting audS[3];
+ static Setting lookS[7];
+@@ -1141,6 +1141,7 @@ static void play_layout(void) {
+   }
+ #if SB_HAS_USB
+   iUsb = n;
++  playS[n++] = playBase[14]; /* (local patch) */
+   playS[n++] = playBase[5];
+ #endif
+   int lw = rank_lang_wanted(), np = 0, na = 0;
+@@ -1291,6 +1292,9 @@ static void build(void) {
+   set_s(&playBase[9], "bufferAhead", "Buffer ahead",
+         "How much of the film is loaded ahead. Longer uses up to 1 or 2 GB of memory", BUFA, 3, "0");
+   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
++  set_s(&playBase[14], "castTvPicks", "Phone casts: the TV picks the source",
++        "A film sent from a phone plays the source this TV would pick. Off, the phone's own choice plays", OO, 2,
++        "true");
+   set_s(&playBase[13], "holdToBoost", "Hold Play/Pause for 2x",
+         "Hold while playing; release to restore the previous speed", OO, 2, "false");
+   set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays in the focused card after a few seconds", OO,
 diff --git a/src/screens/similar.c b/src/screens/similar.c
 index ac94414..b8b7040 100644
 --- a/src/screens/similar.c
