@@ -13,9 +13,18 @@ What the patch changes:
   file's Dolby Vision as HDR10, but the same picture repacked as HLS fMP4 as Dolby Vision, with DD+ (Atmos) passed
   through. With `dvPiUrl` set in the app's `state.json` (e.g. `http://server:8779`), an http file whose head says
   profile 8 with a DD+/AC3/AAC sound plays from that server; subtitles are still read from the file, and any error
-  goes back to the file itself at the same place. Without the setting nothing changes.
+  goes back to the file itself at the same place. Without the setting nothing changes. When the server doesn't answer
+  within a second, the file plays as usual.
+- Casts from a phone: the TV picks the source as for a play from its own remote (Settings > Playback, "Phone casts: the
+  TV picks the source", on by default), and a cast file's head is read too, so Dolby Vision works for casts as well.
+- Pictures the TV can't decode (HEVC 4:2:2 / 4:4:4 "Range Extensions", AVC 10-bit / 4:2:2 / 4:4:4) are recognised from
+  the file's head: LG's player buffered them for ever with no error; now the next source is tried, or the reason shown.
+- Audio tracks: LG's player lists the file's default track first; when its order differs from the file's, the tracks
+  are matched by language, codec and channels, so the language picked is the one heard.
+- Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
+- The TV's pointer arrow hides together with the player's controls.
 
-Upstream issue: https://github.com/betterstremio/origin/issues/300
+Upstream issues: https://github.com/betterstremio/origin/issues/300 (pictures), https://github.com/betterstremio/origin/issues/331 (pointer)
 
 ## How it is built
 `.github/workflows/build.yml` runs every day. When Origin has a new release, it checks out that tag, applies the patch,
