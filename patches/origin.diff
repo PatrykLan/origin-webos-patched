@@ -59,6 +59,45 @@ index 4b15e8e..51b22d9 100644
    player_play_at(&s, type, id, vid, p->pos); /* pos 0: where it was left, as a play on the TV */
  }
  static void on_cmd(int cmd, double pos) {
+diff --git a/src/core/mkvsubs.c b/src/core/mkvsubs.c
+index c21263b..5d4d34a 100644
+--- a/src/core/mkvsubs.c
++++ b/src/core/mkvsubs.c
+@@ -2284,7 +2284,7 @@ static void fallback(MkvSession *s, const char *why) {
+   s->state = MKV_FALLBACK;
+   snprintf(s->err, sizeof s->err, "%s", why);
+   unlock(s);
+-  fprintf(stderr, "[mkv] no embedded subtitles from the file here (%s)\n", why);
++  fprintf(stderr, "[mkv] no embedded subtitles from the file here (%s: %s)\n", why, net_range_why(s->net));
+ }
+ static int probe(MkvSession *s) {
+   unsigned char *b;
+@@ -2738,10 +2738,15 @@ static void *session_main(void *arg) {
+         for (int k = 0; k < s->nts; k++)
+           have += s->ts[k].n;
+         unlock(s);
+-        if (!have || ++s->fails > 6) {
++        /* local patch: an HTTP refusal before the first cue can be passing (a debrid link asked by the TV and a
++           dv-hls server at once, as a film starts): a few tries before giving up */
++        if ((!have && (e == NR_NORANGE || s->fails >= 4)) || ++s->fails > 6) {
+           fallback(s, errname(e));
+           break;
+         }
++        if (!have)
++          fprintf(stderr, "[mkv] reads refused (%s: %s), try %d: again\n", errname(e), net_range_why(s->net),
++                  s->fails);
+       }
+       if (e) {
+         s->backoffMs = s->backoffMs * 2;
+@@ -2783,7 +2788,7 @@ static void *session_main(void *arg) {
+         int have = 0;
+         for (int k = 0; k < s->nts; k++)
+           have += s->ts[k].n;
+-        if (!have || s->fails > 6) {
++        if ((!have && (e == NR_NORANGE || s->fails > 4)) || s->fails > 6) { /* (local patch: as above) */
+           unlock(s);
+           fallback(s, errname(e));
+           break;
 diff --git a/src/core/recs.c b/src/core/recs.c
 index 50c57ba..e27c024 100644
 --- a/src/core/recs.c
