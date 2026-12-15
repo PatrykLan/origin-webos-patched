@@ -60,7 +60,7 @@ index 4b15e8e..51b22d9 100644
  }
  static void on_cmd(int cmd, double pos) {
 diff --git a/src/core/mkvsubs.c b/src/core/mkvsubs.c
-index c21263b..5d4d34a 100644
+index c21263b..5ddefe9 100644
 --- a/src/core/mkvsubs.c
 +++ b/src/core/mkvsubs.c
 @@ -2284,7 +2284,7 @@ static void fallback(MkvSession *s, const char *why) {
@@ -98,6 +98,55 @@ index c21263b..5d4d34a 100644
            unlock(s);
            fallback(s, errname(e));
            break;
+@@ -2973,6 +2978,36 @@ int mkv_dovi(MkvSession *s, int *el) {
+   unlock(s);
+   return p;
+ }
++/* local patch: a picture TV decoders don't take (their HEVC and AVC are 4:2:0): HEVC Range Extensions in 4:2:2 or
++   4:4:4 (hvcC chromaFormat), AVC High 10 / 4:2:2 / 4:4:4 (avcC profile 110 / 122 / 244). 1 and why in out; 0 when it is a usual
++   one or not known */
++int mkv_video_unsupported(MkvSession *s, char *out, int cap) {
++  if (!s || cap <= 0)
++    return 0;
++  int bad = 0;
++  out[0] = 0;
++  lock(s);
++  if (s->listed)
++    for (int k = 0; k < s->info.ntr; k++) {
++      const Track *t = &s->info.tr[k];
++      if (t->type != 1)
++        continue;
++      const unsigned char *p = t->priv;
++      if (p && !strcmp(t->codec, "V_MPEGH/ISO/HEVC") && t->privLen >= 23) {
++        int prof = p[1] & 0x1f, chroma = p[16] & 3, depth = (p[17] & 7) + 8;
++        if (chroma == 2 || chroma == 3) {
++          snprintf(out, cap, "HEVC %s %d-bit (profile %d)", chroma == 3 ? "4:4:4" : "4:2:2", depth, prof);
++          bad = 1;
++        }
++      } else if (p && !strcmp(t->codec, "V_MPEG4/ISO/AVC") && t->privLen >= 4 && (p[1] == 110 || p[1] == 122 || p[1] == 244)) {
++        snprintf(out, cap, "AVC %s (profile %d)", p[1] == 244 ? "4:4:4" : p[1] == 122 ? "4:2:2" : "10-bit (Hi10P)", p[1]);
++        bad = 1;
++      }
++      break;
++    }
++  unlock(s);
++  return bad;
++}
+ int mkv_video_codec(MkvSession *s, char *out, int cap) {
+   if (!s || cap <= 0)
+     return 0;
+diff --git a/src/core/mkvsubs.h b/src/core/mkvsubs.h
+index f8efbbe..866d25f 100644
+--- a/src/core/mkvsubs.h
++++ b/src/core/mkvsubs.h
+@@ -45,6 +45,7 @@ int mkv_tracks(MkvSession *s, MkvTrack *out, int max);
+ int mkv_audio_tracks(MkvSession *s, MkvAudio *out,
+                      int max); /* once listed: codec (A_DTS, A_AC3...), language, channels */
+ int mkv_video_codec(MkvSession *s, char *out, int cap);
++int mkv_video_unsupported(MkvSession *s, char *out, int cap); /* (local patch) a 4:2:2 / 4:4:4 picture TVs don't decode */
+ int mkv_dovi(MkvSession *s, int *el); /* once listed: the first video track's Dolby Vision profile (0 none; *el: an
+                                          enhancement layer), -1 not known yet */
+ int mkv_has_index(MkvSession *s);
 diff --git a/src/core/recs.c b/src/core/recs.c
 index 50c57ba..e27c024 100644
 --- a/src/core/recs.c
@@ -272,7 +321,7 @@ index 5ec57ae..9465a61 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 1db1d95..f53978a 100644
+index 1db1d95..40ecb8a 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
 @@ -603,6 +603,10 @@ static struct {
@@ -286,7 +335,47 @@ index 1db1d95..f53978a 100644
  } P;
  /* the film's loads read ahead as Settings > Playback > Buffer ahead says (a desktop's player; #44); a trailer the
     standard way */
-@@ -2365,7 +2369,18 @@ static void audio_read(AudioTracks *a) {
+@@ -2326,7 +2330,38 @@ static void audio_read(AudioTracks *a) {
+   }
+   for (int i = 0; i < a->nFile; i++)
+     a->map[i] = a->nFile == a->nNative ? i : -1;
+-  if (!a->nNative || a->nNative == a->nFile)
++  if (a->nNative && a->nNative == a->nFile) {
++    /* local patch: LG's player lists the file's default track first ("hi 2.0, ja 5.1" for a file of "ja 5.1, hi 2.0
++       (default)"): when the same order doesn't match, each track's one match (language, codec, channels) instead */
++    int same = 1;
++    for (int i = 0; i < a->nFile && same; i++)
++      same = audio_matches(&a->file[i], &a->native[i]);
++    if (!same) {
++      int map[AUDIO_MAX], used[AUDIO_MAX] = { 0 }, ok = 1;
++      for (int i = 0; i < a->nFile && ok; i++) {
++        int hit = -1, n = 0;
++        for (int j = 0; j < a->nNative; j++)
++          if (audio_matches(&a->file[i], &a->native[j]) && a->file[i].lang[0] && a->native[j].lang[0]) {
++            hit = j;
++            n++;
++          }
++        ok = n == 1 && !used[hit];
++        if (ok) {
++          map[i] = hit;
++          used[hit] = 1;
++        }
++      }
++      if (ok) {
++        for (int i = 0; i < a->nFile; i++)
++          a->map[i] = map[i];
++        static int told;
++        if (!told++)
++          fprintf(stderr, "[audio] the TV lists the tracks in another order: matched by language\n");
++      }
++    }
++    return;
++  }
++  if (!a->nNative)
+     return;
+   if (a->nNative > a->nFile) {
+ #if SB_TPK
+@@ -2365,7 +2400,18 @@ static void audio_read(AudioTracks *a) {
     an original language that comes in later never switches the sound mid-film */
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
@@ -306,7 +395,7 @@ index 1db1d95..f53978a 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -2717,11 +2732,34 @@ static int audio_file_playable(const AudioTracks *a) {
+@@ -2717,11 +2763,34 @@ static int audio_file_playable(const AudioTracks *a) {
    }
    return pick;
  }
@@ -341,7 +430,21 @@ index 1db1d95..f53978a 100644
    int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
    if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
      int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
-@@ -3060,6 +3098,8 @@ static void dts_tick(void) {
+@@ -3055,11 +3124,22 @@ static void dts_tick(void) {
+     refresh_tray(3);
+     if (listed)
+       log_audio_tracks();
++    char vbad[64];
++    if (listed && SB_WEBOS && !P.pictured && mkv_video_unsupported(mkv, vbad, sizeof vbad)) {
++      /* local patch: the TV's player takes such a file and buffers it for ever, with no error: said at once */
++      fprintf(stderr, "[player] the picture is %s: this TV doesn't decode it\n", vbad);
++      char why[160];
++      snprintf(why, sizeof why, "%s %s", T("This TV can't decode this picture:"), vbad);
++      fail(why);
++      return;
++    }
+   }
+   if (P.dts.conv) {
      dts_conv_tick();
      return;
    }
@@ -350,7 +453,7 @@ index 1db1d95..f53978a 100644
    if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
      return;
    AudioTracks a;
-@@ -6130,6 +6170,160 @@ static int dts_defer_wanted(void) {
+@@ -6130,6 +6210,160 @@ static int dts_defer_wanted(void) {
    best_audio_of(label, codec, sizeof codec);
    return aud_convert_needed(aud_kind(codec));
  }
@@ -511,7 +614,7 @@ index 1db1d95..f53978a 100644
  static void dts_defer_tick(void) {
    int listed = mkv_listed(mkv);
    if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
-@@ -6147,6 +6341,8 @@ static void dts_defer_tick(void) {
+@@ -6147,6 +6381,8 @@ static void dts_defer_tick(void) {
      }
      if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
        return;
@@ -520,7 +623,7 @@ index 1db1d95..f53978a 100644
    }
    pl_load_resume(P.url);
  }
-@@ -6337,7 +6533,7 @@ static void start_video(void) {
+@@ -6337,7 +6573,7 @@ static void start_video(void) {
              swp);
    }
    best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -529,7 +632,7 @@ index 1db1d95..f53978a 100644
      P.dts.deferUntil = now_() + 4;
    else
      pl_load_resume(P.url);
-@@ -6549,6 +6745,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
+@@ -6549,6 +6785,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
    int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
    sync_stop(0);
    memset(&P, 0, sizeof P);
@@ -538,7 +641,7 @@ index 1db1d95..f53978a 100644
    P.rateI = keepRate;
    ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
    sub_reset();
-@@ -6972,6 +7170,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
+@@ -6972,6 +7210,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
  }
  void player_play_at(const Stream *s, const char *type, const char *id, const char *vid, double pos) {
    autoPick = autoFromStart = 0; /* (a phone casting picked it) */
@@ -546,7 +649,7 @@ index 1db1d95..f53978a 100644
    open_title(type, id);
    play_stream(s, vid, pos > 0 ? pos : 0);
  }
-@@ -7868,7 +8067,9 @@ void player_tick(float dt) {
+@@ -7868,7 +8107,9 @@ void player_tick(float dt) {
      vs = video_state();
    }
    if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
@@ -557,7 +660,7 @@ index 1db1d95..f53978a 100644
        P.altTried = 1;
        P.r81.release = 0;
        fprintf(stderr, "[player] error, the fallback URL\n");
-@@ -8002,8 +8203,11 @@ void player_tick(float dt) {
+@@ -8002,8 +8243,11 @@ void player_tick(float dt) {
        P.skOn = 0;
        P.skm = 0;
      }
