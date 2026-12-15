@@ -1,3 +1,43 @@
+diff --git a/src/core/app.c b/src/core/app.c
+index 866c0d4..28ded96 100644
+--- a/src/core/app.c
++++ b/src/core/app.c
+@@ -2343,6 +2343,8 @@ void app_menu_key(void) {
+   }
+ }
+ void app_pointer_system(int show) {
++  if (PTR.arrowHid)
++    fprintf(stderr, "[pointer] the TV %s it %.2f s after hiding\n", show ? "shows" : "hides", NOW - PTR.arrowAt);
+   if (!show) {
+     ptr_hide();
+     return;
+@@ -2354,6 +2356,14 @@ void app_pointer_system(int show) {
+   }
+   ptr_show();
+ } /* (the TV showing it again right after an arrow: only the remote stirring) */
++void app_pointer_rest(void) { /* local patch: the player's controls hid themselves: the TV's arrow goes with them */
++  ptr_hide();
++  PTR.arrowHid = 1;
++  PTR.arrowAt = NOW; /* (the TV answers the hide with a show: taken, like after an arrow, for a stir) */
++  fprintf(stderr, "[pointer] hidden with the controls\n");
++  PTR.anchor = 0;
++  plat_cursor_visible(0);
++}
+ static int text_taker(void) {
+   return (app_overlay && app_overlay->text) || (!app_overlay && screens[SCR] && screens[SCR]->text);
+ }
+diff --git a/src/core/app.h b/src/core/app.h
+index 645c6ad..82ec3d6 100644
+--- a/src/core/app.h
++++ b/src/core/app.h
+@@ -224,6 +224,7 @@ void app_pointer_wheel_at(float dx, float dy, float x, float y, int shift);
+ void app_pointer_leave(void);
+ #endif
+ void app_pointer_system(int show); /* the TV showed / hid its cursor */
++void app_pointer_rest(void); /* local patch: hides the TV's pointer arrow until the remote moves */
+ int app_pointer_menu(float x, float y); /* a desktop's right button: the card menu there (1), or nothing to show (0) */
+ void app_menu_key(void); /* the keyboard's menu key: the focused card's menu */
+ int app_ptr_pressing(void); /* the OK being handled is the pointer's button, not a key */
 diff --git a/src/core/recs.c b/src/core/recs.c
 index 50c57ba..e27c024 100644
 --- a/src/core/recs.c
@@ -172,7 +212,7 @@ index 5ec57ae..9465a61 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 1db1d95..04d3ecd 100644
+index 1db1d95..8b25904 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
 @@ -603,6 +603,10 @@ static struct {
@@ -437,6 +477,19 @@ index 1db1d95..04d3ecd 100644
        P.altTried = 1;
        P.r81.release = 0;
        fprintf(stderr, "[player] error, the fallback URL\n");
+@@ -8002,8 +8197,11 @@ void player_tick(float dt) {
+       P.skOn = 0;
+       P.skm = 0;
+     }
+-    if (P.mode == 1 && now_() >= P.hideAt && !paused() && P.seekT < 0 && !P.menu && !P.scrub)
++    if (P.mode == 1 && now_() >= P.hideAt && !paused() && P.seekT < 0 && !P.menu && !P.scrub) {
+       hide_osd();
++      if (SB_WEBOS)
++        app_pointer_rest(); /* (local patch: the TV's pointer arrow too) */
++    }
+     if (vs == VID_PLAYING && now_() - P.lastSave >= 10) {
+       save_progress(0);
+       if (dur() > 0 && video_time() / dur() > 0.95 && r81_place_sure())
 diff --git a/src/screens/revpanel.c b/src/screens/revpanel.c
 index 4eb869d..0eaa924 100644
 --- a/src/screens/revpanel.c
