@@ -12,6 +12,7 @@ on:
         default: false
 permissions:
   contents: write
+  issues: write
 concurrency: build
 jobs:
   build:
@@ -84,7 +85,7 @@ jobs:
           m = p["manifest"]
           m.update(version=v, ipkUrl=url, ipkHash={"sha256": sha}, iconUri=base + "/icon.png",
                    sourceUrl="https://github.com/" + os.environ["GITHUB_REPOSITORY"],
-                   releaseNotes="Origin " + v + " with patches/origin.diff (sharper pictures, TMDB episode stills, original audio for anime ids, optional Dolby Vision 8 through a dv-hls server).")
+                   releaseNotes="Origin " + v + " with patches/origin.diff (sharper pictures, TMDB episode stills, original audio for anime ids, optional Dolby Vision 8 through a dv-hls server, pictures the TV can't decode skipped, audio tracks matched by language; see the README).")
           p.update(iconUri=base + "/icon.png", manifestUrl=base + "/api/apps/" + m["id"] + "/manifest.json",
                    shortDescription=p["shortDescription"] + " Patched build.")
           os.makedirs("site/api/apps/" + m["id"], exist_ok=True)
@@ -95,3 +96,13 @@ jobs:
           cd site && git init -q -b gh-pages && git add -A
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "Origin ${{ steps.up.outputs.v }} (patched)"
           git push -qf "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY" gh-pages
+      - name: Tell the owner (an issue) when the new version could not be built
+        if: failure() && steps.up.outputs.tag != ''
+        run: |
+          TAG=${{ steps.up.outputs.tag }}
+          TITLE="Origin $TAG: the patched build failed"
+          RUN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number' | grep -q .; then
+            echo "already reported"; exit 0
+          fi
+          gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body "Origin [$TAG](https://github.com/$UP/releases/tag/$TAG) is out, but no patched build was published: [the run]($RUN). Most often \`patches/origin.diff\` no longer applies because upstream changed the same lines (for example after taking in a part of this patch), so the patch needs updating. The TV keeps the previous patched version until then."
