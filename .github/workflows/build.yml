@@ -84,7 +84,7 @@ jobs:
           m = p["manifest"]
           m.update(version=v, ipkUrl=url, ipkHash={"sha256": sha}, iconUri=base + "/icon.png",
                    sourceUrl="https://github.com/" + os.environ["GITHUB_REPOSITORY"],
-                   releaseNotes="Origin " + v + " with patches/origin.diff (sharper pictures, TMDB episode stills, original audio for anime ids).")
+                   releaseNotes="Origin " + v + " with patches/origin.diff (sharper pictures, TMDB episode stills, original audio for anime ids, optional Dolby Vision 8 through a dv-hls server).")
           p.update(iconUri=base + "/icon.png", manifestUrl=base + "/api/apps/" + m["id"] + "/manifest.json",
                    shortDescription=p["shortDescription"] + " Patched build.")
           os.makedirs("site/api/apps/" + m["id"], exist_ok=True)

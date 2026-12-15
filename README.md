@@ -9,6 +9,11 @@ What the patch changes:
 - The app's own update check looks at this repository's builds instead of the official ones, so "Update" in the app
   installs the next patched build.
 - "Force original language" also works for anime opened by `kitsu:` / `mal:` ids: the title's `imdb_id` is looked up, else Japanese.
+- Dolby Vision profile 8 from Matroska through a repacking server (`dv-hls`, optional): LG's player shows a Matroska
+  file's Dolby Vision as HDR10, but the same picture repacked as HLS fMP4 as Dolby Vision, with DD+ (Atmos) passed
+  through. With `dvPiUrl` set in the app's `state.json` (e.g. `http://server:8779`), an http file whose head says
+  profile 8 with a DD+/AC3/AAC sound plays from that server; subtitles are still read from the file, and any error
+  goes back to the file itself at the same place. Without the setting nothing changes.
 
 Upstream issue: https://github.com/betterstremio/origin/issues/300
 
