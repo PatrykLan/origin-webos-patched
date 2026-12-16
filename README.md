@@ -22,9 +22,8 @@ What the patch changes:
 - Audio tracks: LG's player lists the file's default track first; when its order differs from the file's, the tracks
   are matched by language, codec and channels, so the language picked is the one heard.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
-- The TV's pointer arrow hides together with the player's controls.
 
-Upstream issues: https://github.com/betterstremio/origin/issues/300 (pictures), https://github.com/betterstremio/origin/issues/331 (pointer)
+Upstream issue: https://github.com/betterstremio/origin/issues/300 (pictures). The pointer fix this patch carried is upstream since 3.3.3 (#331, #337).
 
 ## How it is built
 `.github/workflows/build.yml` runs every day. When Origin has a new release, it checks out that tag, applies the patch,

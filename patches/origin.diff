@@ -1,43 +1,3 @@
-diff --git a/src/core/app.c b/src/core/app.c
-index 866c0d4..28ded96 100644
---- a/src/core/app.c
-+++ b/src/core/app.c
-@@ -2343,6 +2343,8 @@ void app_menu_key(void) {
-   }
- }
- void app_pointer_system(int show) {
-+  if (PTR.arrowHid)
-+    fprintf(stderr, "[pointer] the TV %s it %.2f s after hiding\n", show ? "shows" : "hides", NOW - PTR.arrowAt);
-   if (!show) {
-     ptr_hide();
-     return;
-@@ -2354,6 +2356,14 @@ void app_pointer_system(int show) {
-   }
-   ptr_show();
- } /* (the TV showing it again right after an arrow: only the remote stirring) */
-+void app_pointer_rest(void) { /* local patch: the player's controls hid themselves: the TV's arrow goes with them */
-+  ptr_hide();
-+  PTR.arrowHid = 1;
-+  PTR.arrowAt = NOW; /* (the TV answers the hide with a show: taken, like after an arrow, for a stir) */
-+  fprintf(stderr, "[pointer] hidden with the controls\n");
-+  PTR.anchor = 0;
-+  plat_cursor_visible(0);
-+}
- static int text_taker(void) {
-   return (app_overlay && app_overlay->text) || (!app_overlay && screens[SCR] && screens[SCR]->text);
- }
-diff --git a/src/core/app.h b/src/core/app.h
-index 645c6ad..82ec3d6 100644
---- a/src/core/app.h
-+++ b/src/core/app.h
-@@ -224,6 +224,7 @@ void app_pointer_wheel_at(float dx, float dy, float x, float y, int shift);
- void app_pointer_leave(void);
- #endif
- void app_pointer_system(int show); /* the TV showed / hid its cursor */
-+void app_pointer_rest(void); /* local patch: hides the TV's pointer arrow until the remote moves */
- int app_pointer_menu(float x, float y); /* a desktop's right button: the card menu there (1), or nothing to show (0) */
- void app_menu_key(void); /* the keyboard's menu key: the focused card's menu */
- int app_ptr_pressing(void); /* the OK being handled is the pointer's button, not a key */
 diff --git a/src/core/castlink.c b/src/core/castlink.c
 index 4b15e8e..51b22d9 100644
 --- a/src/core/castlink.c
@@ -249,10 +209,10 @@ index 26c06d5..e52ff6e 100644
  #define SB_SDL_QUEUE_BY_NAME 1 /* older TVs have an SDL without the audio queue */
  #define SB_720_FULLSCREEN 1 /* 720p drawing goes to a fullscreen window, which the TV scales */
 diff --git a/src/screens/board.c b/src/screens/board.c
-index f2e052f..3c85cfb 100644
+index a242efb..427f9c7 100644
 --- a/src/screens/board.c
 +++ b/src/screens/board.c
-@@ -3363,9 +3363,7 @@ static const char *card_art(Row *r, const Item *it, int near, char *buf, size_t
+@@ -3413,9 +3413,7 @@ static const char *card_art(Row *r, const Item *it, int near, char *buf, size_t
    const TmdbLoc *L = tmdb_loc(it->type, it->id, 1);
    if (L && L->poster && L->poster[0]) {
      snprintf(buf, cap, "%s", L->poster);
@@ -321,10 +281,10 @@ index 5ec57ae..9465a61 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 1db1d95..40ecb8a 100644
+index f2b0b3f..7d00399 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
-@@ -603,6 +603,10 @@ static struct {
+@@ -608,6 +608,10 @@ static struct {
      double target, t0;
      char err[160];
    } r81;
@@ -335,7 +295,7 @@ index 1db1d95..40ecb8a 100644
  } P;
  /* the film's loads read ahead as Settings > Playback > Buffer ahead says (a desktop's player; #44); a trailer the
     standard way */
-@@ -2326,7 +2330,38 @@ static void audio_read(AudioTracks *a) {
+@@ -2398,7 +2402,38 @@ static void audio_read(AudioTracks *a) {
    }
    for (int i = 0; i < a->nFile; i++)
      a->map[i] = a->nFile == a->nNative ? i : -1;
@@ -375,7 +335,7 @@ index 1db1d95..40ecb8a 100644
      return;
    if (a->nNative > a->nFile) {
  #if SB_TPK
-@@ -2365,7 +2400,18 @@ static void audio_read(AudioTracks *a) {
+@@ -2437,7 +2472,18 @@ static void audio_read(AudioTracks *a) {
     an original language that comes in later never switches the sound mid-film */
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
@@ -395,7 +355,7 @@ index 1db1d95..40ecb8a 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -2717,11 +2763,34 @@ static int audio_file_playable(const AudioTracks *a) {
+@@ -2789,11 +2835,34 @@ static int audio_file_playable(const AudioTracks *a) {
    }
    return pick;
  }
@@ -430,7 +390,7 @@ index 1db1d95..40ecb8a 100644
    int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
    if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
      int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
-@@ -3055,11 +3124,22 @@ static void dts_tick(void) {
+@@ -3127,11 +3196,22 @@ static void dts_tick(void) {
      refresh_tray(3);
      if (listed)
        log_audio_tracks();
@@ -453,7 +413,7 @@ index 1db1d95..40ecb8a 100644
    if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
      return;
    AudioTracks a;
-@@ -6130,6 +6210,160 @@ static int dts_defer_wanted(void) {
+@@ -6214,6 +6294,160 @@ static int dts_defer_wanted(void) {
    best_audio_of(label, codec, sizeof codec);
    return aud_convert_needed(aud_kind(codec));
  }
@@ -614,7 +574,7 @@ index 1db1d95..40ecb8a 100644
  static void dts_defer_tick(void) {
    int listed = mkv_listed(mkv);
    if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
-@@ -6147,6 +6381,8 @@ static void dts_defer_tick(void) {
+@@ -6231,6 +6465,8 @@ static void dts_defer_tick(void) {
      }
      if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
        return;
@@ -623,7 +583,7 @@ index 1db1d95..40ecb8a 100644
    }
    pl_load_resume(P.url);
  }
-@@ -6337,7 +6573,7 @@ static void start_video(void) {
+@@ -6421,7 +6657,7 @@ static void start_video(void) {
              swp);
    }
    best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -632,7 +592,7 @@ index 1db1d95..40ecb8a 100644
      P.dts.deferUntil = now_() + 4;
    else
      pl_load_resume(P.url);
-@@ -6549,6 +6785,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
+@@ -6633,6 +6869,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
    int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
    sync_stop(0);
    memset(&P, 0, sizeof P);
@@ -641,7 +601,7 @@ index 1db1d95..40ecb8a 100644
    P.rateI = keepRate;
    ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
    sub_reset();
-@@ -6972,6 +7210,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
+@@ -7056,6 +7294,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
  }
  void player_play_at(const Stream *s, const char *type, const char *id, const char *vid, double pos) {
    autoPick = autoFromStart = 0; /* (a phone casting picked it) */
@@ -649,9 +609,9 @@ index 1db1d95..40ecb8a 100644
    open_title(type, id);
    play_stream(s, vid, pos > 0 ? pos : 0);
  }
-@@ -7868,7 +8107,9 @@ void player_tick(float dt) {
-     vs = video_state();
+@@ -7964,7 +8203,9 @@ void player_tick(float dt) {
    }
+ #endif
    if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
 -    if (P.alt[0] && !P.altTried) {
 +    if (vs == VID_ERROR && dvpi_fallback()) {
@@ -660,19 +620,6 @@ index 1db1d95..40ecb8a 100644
        P.altTried = 1;
        P.r81.release = 0;
        fprintf(stderr, "[player] error, the fallback URL\n");
-@@ -8002,8 +8243,11 @@ void player_tick(float dt) {
-       P.skOn = 0;
-       P.skm = 0;
-     }
--    if (P.mode == 1 && now_() >= P.hideAt && !paused() && P.seekT < 0 && !P.menu && !P.scrub)
-+    if (P.mode == 1 && now_() >= P.hideAt && !paused() && P.seekT < 0 && !P.menu && !P.scrub) {
-       hide_osd();
-+      if (SB_WEBOS)
-+        app_pointer_rest(); /* (local patch: the TV's pointer arrow too) */
-+    }
-     if (vs == VID_PLAYING && now_() - P.lastSave >= 10) {
-       save_progress(0);
-       if (dur() > 0 && video_time() / dur() > 0.95 && r81_place_sure())
 diff --git a/src/screens/revpanel.c b/src/screens/revpanel.c
 index 4eb869d..0eaa924 100644
 --- a/src/screens/revpanel.c
@@ -708,31 +655,31 @@ index 4eb869d..0eaa924 100644
      else if (R.still[0]) {
        float asp;
 diff --git a/src/screens/settings.c b/src/screens/settings.c
-index 582906c..ca4220d 100644
+index db51400..7d29111 100644
 --- a/src/screens/settings.c
 +++ b/src/screens/settings.c
 @@ -377,7 +377,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
  #define MAXROWS MAX_ADDON_ROWS
  /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
     different category do not conflict here */
--static Setting playBase[14], playS[14];
-+static Setting playBase[15], playS[15]; /* [14]: local patch, castTvPicks */
+-static Setting playBase[15], playS[15];
++static Setting playBase[16], playS[16]; /* [15]: local patch, castTvPicks */
  static Setting subsS[15];
  static Setting audS[3];
  static Setting lookS[7];
-@@ -1141,6 +1141,7 @@ static void play_layout(void) {
+@@ -1145,6 +1145,7 @@ static void play_layout(void) {
    }
  #if SB_HAS_USB
    iUsb = n;
-+  playS[n++] = playBase[14]; /* (local patch) */
++  playS[n++] = playBase[15]; /* (local patch) */
    playS[n++] = playBase[5];
  #endif
    int lw = rank_lang_wanted(), np = 0, na = 0;
-@@ -1291,6 +1292,9 @@ static void build(void) {
-   set_s(&playBase[9], "bufferAhead", "Buffer ahead",
-         "How much of the film is loaded ahead. Longer uses up to 1 or 2 GB of memory", BUFA, 3, "0");
+@@ -1297,6 +1298,9 @@ static void build(void) {
    set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
-+  set_s(&playBase[14], "castTvPicks", "Phone casts: the TV picks the source",
+   set_s(&playBase[14], "matchFrameRate", "Match the film's frame rate",
+         "The TV switches to the film's refresh rate; the screen goes black for a moment", OO, 2, "false");
++  set_s(&playBase[15], "castTvPicks", "Phone casts: the TV picks the source",
 +        "A film sent from a phone plays the source this TV would pick. Off, the phone's own choice plays", OO, 2,
 +        "true");
    set_s(&playBase[13], "holdToBoost", "Hold Play/Pause for 2x",
