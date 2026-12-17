@@ -225,7 +225,7 @@ index 1cd7d34..06b01a3 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 53c7d2c..15798f8 100644
+index 53c7d2c..1d165d8 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
 @@ -611,6 +611,10 @@ static struct {
@@ -292,7 +292,23 @@ index 53c7d2c..15798f8 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -2821,11 +2862,34 @@ static int audio_file_playable(const AudioTracks *a) {
+@@ -2490,10 +2531,13 @@ static int audio_file_default(const AudioTracks *a) {
+   int pick = 0, score = -1;
+   for (int i = 0; i < a->nFile; i++) {
+     const char *lang = a->file[i].lang;
+-    int rank = a->file[i].def;
++    /* local patch: within a language, a track the TV plays as it is (E-AC3, AC3, AAC...) above one it can't (DTS,
++       TrueHD): a Blu-ray remux's "compatibility" E-AC3 passes through (Atmos kept) and can go through dv-hls, where
++       the DTS beside it is converted to Dolby Digital and keeps the picture in HDR10 */
++    int rank = a->file[i].def + (!SB_WINDOWED && !aud_kind(a->file[i].codec) ? 2 : 0);
+     for (int k = 0; k < nw; k++)
+       if (lang_match(lang, want[k])) {
+-        rank += 2 * (4 - k); /* (a language always above the file's own default flag) */
++        rank += 4 * (4 - k); /* (a language always above the file's own default flag) */
+         break;
+       }
+     if (rank > score) {
+@@ -2821,11 +2865,34 @@ static int audio_file_playable(const AudioTracks *a) {
    }
    return pick;
  }
@@ -327,7 +343,7 @@ index 53c7d2c..15798f8 100644
    int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
    if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
      int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
-@@ -3159,11 +3223,22 @@ static void dts_tick(void) {
+@@ -3159,11 +3226,22 @@ static void dts_tick(void) {
      refresh_tray(3);
      if (listed)
        log_audio_tracks();
@@ -350,7 +366,7 @@ index 53c7d2c..15798f8 100644
    if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
      return;
    AudioTracks a;
-@@ -6246,6 +6321,160 @@ static int dts_defer_wanted(void) {
+@@ -6246,6 +6324,160 @@ static int dts_defer_wanted(void) {
    best_audio_of(label, codec, sizeof codec);
    return aud_convert_needed(aud_kind(codec));
  }
@@ -511,7 +527,7 @@ index 53c7d2c..15798f8 100644
  static void dts_defer_tick(void) {
    int listed = mkv_listed(mkv);
    if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
-@@ -6263,6 +6492,8 @@ static void dts_defer_tick(void) {
+@@ -6263,6 +6495,8 @@ static void dts_defer_tick(void) {
      }
      if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
        return;
@@ -520,7 +536,7 @@ index 53c7d2c..15798f8 100644
    }
    pl_load_resume(P.url);
  }
-@@ -6454,7 +6685,7 @@ static void start_video(void) {
+@@ -6454,7 +6688,7 @@ static void start_video(void) {
              swp);
    }
    best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -529,7 +545,7 @@ index 53c7d2c..15798f8 100644
      P.dts.deferUntil = now_() + 4;
    else
      pl_load_resume(P.url);
-@@ -6666,6 +6897,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
+@@ -6666,6 +6900,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
    int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
    sync_stop(0);
    memset(&P, 0, sizeof P);
@@ -538,7 +554,7 @@ index 53c7d2c..15798f8 100644
    P.rateI = keepRate;
    ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
    sub_reset();
-@@ -7089,6 +7322,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
+@@ -7089,6 +7325,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
  }
  void player_play_at(const Stream *s, const char *type, const char *id, const char *vid, double pos) {
    autoPick = autoFromStart = 0; /* (a phone casting picked it) */
@@ -546,7 +562,7 @@ index 53c7d2c..15798f8 100644
    open_title(type, id);
    play_stream(s, vid, pos > 0 ? pos : 0);
  }
-@@ -8028,7 +8262,9 @@ void player_tick(float dt) {
+@@ -8028,7 +8265,9 @@ void player_tick(float dt) {
    }
  #endif
    if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {

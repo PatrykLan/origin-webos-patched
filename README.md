@@ -21,6 +21,8 @@ What the patch changes:
   the file's head: LG's player buffered them for ever with no error; now the next source is tried, or the reason shown.
 - Audio tracks: LG's player lists the file's default track first; when its order differs from the file's, the tracks
   are matched by language, codec and channels, so the language picked is the one heard.
+- Audio track choice: within the wanted language, a track the TV plays as it is (E-AC3, AC3, AAC) comes before
+  DTS / TrueHD, so a remux's compatibility E-AC3 passes through and can go through dv-hls.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 
 Taken upstream and dropped from this patch: the pointer fix (3.3.3, #331 / #337), bigger pictures and uncompressed textures on TVs with the memory, and the IMDb id lookup for anime ids (3.3.4, #300 / #310 / #328 / #327).
