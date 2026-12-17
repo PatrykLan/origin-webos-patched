@@ -4,11 +4,11 @@
 [patches/origin.diff](patches/origin.diff). Unofficial and not affiliated with the Origin project, Stremio or Nuvio.
 
 What the patch changes:
-- Picture compression (ETC2) is off and bigger artwork sizes are used (TMDB `w500`, Metahub `large`), so cards are sharper.
+- TMDB posters at `w500` in the recommendations and "more like this" rows (upstream keeps `w342` there).
 - Old TheTVDB episode pictures (400x225) are swapped for TMDB's (`w780`, via metahub), with the TVDB picture kept as a fallback.
 - The app's own update check looks at this repository's builds instead of the official ones, so "Update" in the app
   installs the next patched build.
-- "Force original language" also works for anime opened by `kitsu:` / `mal:` ids: the title's `imdb_id` is looked up, else Japanese.
+- "Force original language" for anime opened by `kitsu:` / `mal:` ids whose details give no IMDb id: Japanese first.
 - Dolby Vision profile 8 from Matroska through a repacking server (`dv-hls`, optional): LG's player shows a Matroska
   file's Dolby Vision as HDR10, but the same picture repacked as HLS fMP4 as Dolby Vision, with DD+ (Atmos) passed
   through. With `dvPiUrl` set in the app's `state.json` (e.g. `http://server:8779`), an http file whose head says
@@ -23,7 +23,7 @@ What the patch changes:
   are matched by language, codec and channels, so the language picked is the one heard.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 
-Upstream issue: https://github.com/betterstremio/origin/issues/300 (pictures). The pointer fix this patch carried is upstream since 3.3.3 (#331, #337).
+Taken upstream and dropped from this patch: the pointer fix (3.3.3, #331 / #337), bigger pictures and uncompressed textures on TVs with the memory, and the IMDb id lookup for anime ids (3.3.4, #300 / #310 / #328 / #327).
 
 ## How it is built
 `.github/workflows/build.yml` runs every day. When Origin has a new release, it checks out that tag, applies the patch,
