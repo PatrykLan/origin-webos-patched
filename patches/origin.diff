@@ -188,6 +188,36 @@ index 3b8ddda..7d350f4 100644
  #define UPD_PKG "https://betterstremio.github.io/updates/" SB_APP_ID "/%s.json" /* %s: PKG_KIND without its "_" */
  typedef struct {
    char ver[24], url[512], sha[72];
+diff --git a/src/platform/webos/loadjson.h b/src/platform/webos/loadjson.h
+index cf459a3..4fa9ad9 100644
+--- a/src/platform/webos/loadjson.h
++++ b/src/platform/webos/loadjson.h
+@@ -9,14 +9,22 @@
+ 
+ /* malloc'd, or NULL when memory is short. startOpt is a ready JSON fragment ("" or ends in a comma). */
+ static char *webos_load_json(const char *startOpt, const char *appId, const char *windowId, const char *url) {
+-  size_t cap = 6 * strlen(url) + strlen(startOpt) + strlen(appId) + strlen(windowId) + 256; /* \u00XX: 6 for 1 */
++  size_t cap = 6 * strlen(url) + strlen(startOpt) + strlen(appId) + strlen(windowId) + 352; /* \u00XX: 6 for 1 */
+   char *out = malloc(cap);
+   if (!out)
+     return NULL;
++  /* local patch: a dv-hls playlist (/dv/<token>/<track>/index.m3u8) of a 4K remux runs at 60-70 Mb/s, and LG's HLS
++     player left to itself holds about 2 s of it: a segment that comes a little late stops the picture (8-12 stalls
++     a minute). With the player's own buffer control (seconds: start after 4, refill below 2, hold up to 20) the same
++     file played 3 minutes without one, and a 27 s pause of the server went unnoticed. */
++  size_t ul = strlen(url);
++  int dvhls = strstr(url, "/dv/") && ul > 11 && !strcmp(url + ul - 11, "/index.m3u8");
++  const char *bc = dvhls ? "\"userBufferCtrl\":true,\"preBufferTime\":4,\"bufferingMinTime\":2,\"bufferingMaxTime\":20"
++                         : "\"userBufferCtrl\":false";
+   size_t n = (size_t)snprintf(out, cap,
+                               "{\"payload\":{\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\","
+-                              "\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"",
+-                              startOpt, appId, windowId);
++                              "\"bufferControl\":{%s},\"windowId\":\"%s\"}},\"uri\":\"",
++                              startOpt, appId, bc, windowId);
+   for (const unsigned char *p = (const unsigned char *)url; *p; p++) {
+     if (*p == '"' || *p == '\\') {
+       out[n++] = '\\';
 diff --git a/src/screens/detail.c b/src/screens/detail.c
 index 1cd7d34..06b01a3 100644
 --- a/src/screens/detail.c
@@ -651,3 +681,36 @@ index eab9c2f..c8b8066 100644
      if (c->backdrop[0])
        snprintf(it->background, sizeof it->background, "https://image.tmdb.org/t/p/w1280%s", c->backdrop);
      else
+diff --git a/tests/webos-load/load_test.c b/tests/webos-load/load_test.c
+index bf69401..adbe2f4 100644
+--- a/tests/webos-load/load_test.c
++++ b/tests/webos-load/load_test.c
+@@ -40,7 +40,28 @@ static void round_trip(const char *start, const char *url) {
+   free(out);
+ }
+ 
++/* local patch: the player's own buffer control only for a dv-hls playlist */
++static void buffer_control(const char *url, int want) {
++  char *out = webos_load_json("", "io.test.app", "window_id_dummy", url);
++  cJSON *j = out ? cJSON_Parse(out) : NULL;
++  const cJSON *o = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(j, "payload"), "option");
++  const cJSON *b = cJSON_GetObjectItemCaseSensitive(o, "bufferControl");
++  const cJSON *u = cJSON_GetObjectItemCaseSensitive(b, "userBufferCtrl");
++  CHECK(cJSON_IsBool(u) && cJSON_IsTrue(u) == want, "userBufferCtrl for %s: %s", url, out ? out : "(none)");
++  if (want) {
++    const cJSON *mx = cJSON_GetObjectItemCaseSensitive(b, "bufferingMaxTime");
++    CHECK(cJSON_IsNumber(mx) && mx->valueint == 20, "bufferingMaxTime for %s: %s", url, out);
++  }
++  cJSON_Delete(j);
++  free(out);
++}
++
+ int main(void) {
++  buffer_control("http://pi.lan:8779/dv/eJzLKCkp/abc/6/index.m3u8", 1);
++  buffer_control("http://pi.lan:8779/dv/eJzLKCkp/abc/auto/index.m3u8", 1);
++  buffer_control("http://127.0.0.1:11470/hlsv2/abc/master.m3u8", 0);
++  buffer_control("https://host.example/dv/film.mkv", 0);
++  buffer_control("https://host.example/index.m3u8", 0);
+   round_trip("", "http://127.0.0.1:11470/hlsv2/abc/master.m3u8");
+   round_trip("\"transmission\":{\"playTime\":{\"start\":65000}},", "https://host.example/a%20b.mkv?x=1&y=2");
+   round_trip("", "http://h/Movie \"Title\".mkv");
