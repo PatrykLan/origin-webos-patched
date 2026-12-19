@@ -1,0 +1,33 @@
+{
+  "paging": {
+    "page": 1,
+    "count": 1,
+    "maxPage": 1,
+    "itemsTotal": 1
+  },
+  "packages": [
+    {
+      "id": "io.github.betterstremio.origin",
+      "title": "Origin",
+      "iconUri": "https://patryklan.github.io/origin-webos-patched/icon.png",
+      "pool": "main",
+      "manifestUrl": "https://patryklan.github.io/origin-webos-patched/api/apps/io.github.betterstremio.origin/manifest.json",
+      "shortDescription": "Stremio and Nuvio accounts on your LG TV: artwork, trailers, the best stream in one press, subtitles, torrents. Unofficial. Patched build.",
+      "manifest": {
+        "id": "io.github.betterstremio.origin",
+        "version": "3.3.5",
+        "type": "native",
+        "title": "Origin",
+        "appDescription": "Stremio and Nuvio accounts on your LG TV: artwork, trailers, the best stream in one press, subtitles, torrents. Unofficial.",
+        "iconUri": "https://patryklan.github.io/origin-webos-patched/icon.png",
+        "sourceUrl": "https://github.com/PatrykLan/origin-webos-patched",
+        "rootRequired": false,
+        "ipkUrl": "https://github.com/PatrykLan/origin-webos-patched/releases/download/v3.3.5-patched/io.github.betterstremio.origin_3.3.5_arm.ipk",
+        "ipkHash": {
+          "sha256": "be5805185f49f66b78553ab20151d4d1a3b697ddb470be0d2a710c7ffef0731e"
+        },
+        "releaseNotes": "Origin 3.3.5 with patches/origin.diff (sharper pictures, TMDB episode stills, original audio for anime ids, optional Dolby Vision 8 through a dv-hls server, pictures the TV can't decode skipped, audio tracks matched by language; see the README)."
+      }
+    }
+  ]
+}
