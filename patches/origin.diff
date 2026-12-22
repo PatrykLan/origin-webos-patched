@@ -1,3 +1,44 @@
+diff --git a/src/core/best.c b/src/core/best.c
+index 4af6b9b..6b53f5a 100644
+--- a/src/core/best.c
++++ b/src/core/best.c
+@@ -2166,10 +2166,23 @@ void best_skip(const char *url) {
+   if (url && *url)
+     skipped[nSkipped++ % 24] = url_hash(url);
+ }
++/* local patch: some addons seal each answer's links anew (AIOStreams on ElfHosted: the same file has another address
++   every time it is asked), so a failed stream came back under a new address and was picked again, five times. The
++   file it played is left out too: its name with its size, as the addon told them */
++static unsigned long long file_key(const char *filename, double size) {
++  char k[300];
++  snprintf(k, sizeof k, "%s|%.0f", filename, size);
++  return url_hash(k) ^ 0x9e3779b97f4a7c15ull;
++}
++void best_skip_file(const char *filename, double size) {
++  if (filename && *filename && size > 0)
++    skipped[nSkipped++ % 24] = file_key(filename, size);
++}
+ static int was_skipped(const Stream *s) {
+   unsigned long long h = url_hash(s->url);
++  unsigned long long f = s->filename[0] && s->size > 0 ? file_key(s->filename, s->size) : 0;
+   for (int i = 0; i < nSkipped && i < 24; i++)
+-    if (skipped[i] == h)
++    if (skipped[i] == h || (f && skipped[i] == f))
+       return 1;
+   return 0;
+ }
+diff --git a/src/core/best.h b/src/core/best.h
+index df06a29..e464b4a 100644
+--- a/src/core/best.h
++++ b/src/core/best.h
+@@ -223,6 +223,7 @@ unsigned best_choose_preferred(const char *type, const char *vid, int durMin, Be
+ void best_choose_cancel(unsigned tok);
+ void best_skip(
+     const char *url); /* a stream that failed to play: left out of the next choices (until the app restarts) */
++void best_skip_file(const char *filename, double size); /* local patch: the same, by its file (name and size) */
+ 
+ void best_tick(void); /* once a frame: hands back worker results, runs the waits */
+ #endif
 diff --git a/src/core/castlink.c b/src/core/castlink.c
 index 4b15e8e..51b22d9 100644
 --- a/src/core/castlink.c
@@ -255,7 +296,7 @@ index 255eb2b..cfc37a2 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index d1de6ff..86b1aa8 100644
+index d1de6ff..3dbf4a2 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
 @@ -615,6 +615,10 @@ static struct {
@@ -269,7 +310,16 @@ index d1de6ff..86b1aa8 100644
  } P;
  /* the film's loads read ahead as Settings > Playback > Buffer ahead says (a desktop's player; #44); a trailer the
     standard way */
-@@ -2521,6 +2525,12 @@ static void audio_read(AudioTracks *a) {
+@@ -845,6 +849,8 @@ static void fail(const char *t) {
+   P.canNext = P.st.url[0] && strcmp(P.type, "other") && !P.isTrailer;
+   if (P.canNext)
+     best_skip(P.st.url); /* OK picks the best of the others */
++  if (P.canNext)
++    best_skip_file(P.st.filename, P.st.size); /* local patch: also under the address the addon gives it next time */
+   int autoGo = P.canNext && autoPick && !P.pictured && autoTries < AUTO_TRIES;
+   P.autoNextAt = autoGo ? now_() + 1.5 : 0;
+   if (autoGo)
+@@ -2521,6 +2527,12 @@ static void audio_read(AudioTracks *a) {
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
      audiolang_for(P.type, P.id, P.langPri, P.langFb);
@@ -282,7 +332,7 @@ index d1de6ff..86b1aa8 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -2541,10 +2551,13 @@ static int audio_file_default(const AudioTracks *a) {
+@@ -2541,10 +2553,13 @@ static int audio_file_default(const AudioTracks *a) {
    int pick = 0, score = -1;
    for (int i = 0; i < a->nFile; i++) {
      const char *lang = a->file[i].lang;
@@ -298,7 +348,7 @@ index d1de6ff..86b1aa8 100644
          break;
        }
      if (rank > score) {
-@@ -2872,11 +2885,34 @@ static int audio_file_playable(const AudioTracks *a) {
+@@ -2872,11 +2887,34 @@ static int audio_file_playable(const AudioTracks *a) {
    }
    return pick;
  }
@@ -333,7 +383,7 @@ index d1de6ff..86b1aa8 100644
    int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
    if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
      int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
-@@ -3210,11 +3246,22 @@ static void dts_tick(void) {
+@@ -3210,11 +3248,22 @@ static void dts_tick(void) {
      refresh_tray(3);
      if (listed)
        log_audio_tracks();
@@ -356,7 +406,7 @@ index d1de6ff..86b1aa8 100644
    if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
      return;
    AudioTracks a;
-@@ -6339,6 +6386,160 @@ static int dts_defer_wanted(void) {
+@@ -6339,6 +6388,160 @@ static int dts_defer_wanted(void) {
    best_audio_of(label, codec, sizeof codec);
    return aud_convert_needed(aud_kind(codec));
  }
@@ -517,7 +567,7 @@ index d1de6ff..86b1aa8 100644
  static void dts_defer_tick(void) {
    int listed = mkv_listed(mkv);
    if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
-@@ -6356,6 +6557,8 @@ static void dts_defer_tick(void) {
+@@ -6356,6 +6559,8 @@ static void dts_defer_tick(void) {
      }
      if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
        return;
@@ -526,7 +576,7 @@ index d1de6ff..86b1aa8 100644
    }
    pl_load_resume(P.url);
  }
-@@ -6548,7 +6751,7 @@ static void start_video(void) {
+@@ -6548,7 +6753,7 @@ static void start_video(void) {
              swp);
    }
    best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -535,7 +585,7 @@ index d1de6ff..86b1aa8 100644
      P.dts.deferUntil = now_() + 4;
    else
      pl_load_resume(P.url);
-@@ -6760,6 +6963,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
+@@ -6760,6 +6965,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
    int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
    sync_stop(0);
    memset(&P, 0, sizeof P);
@@ -544,7 +594,7 @@ index d1de6ff..86b1aa8 100644
    P.rateI = keepRate;
    ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
    sub_reset();
-@@ -7192,6 +7397,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
+@@ -7192,6 +7399,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
  }
  void player_play_at(const Stream *s, const char *type, const char *id, const char *vid, double pos) {
    autoPick = autoFromStart = 0; /* (a phone casting picked it) */
@@ -552,7 +602,7 @@ index d1de6ff..86b1aa8 100644
    open_title(type, id);
    play_stream(s, vid, pos > 0 ? pos : 0);
  }
-@@ -8160,7 +8366,9 @@ void player_tick(float dt) {
+@@ -8160,7 +8368,9 @@ void player_tick(float dt) {
    }
  #endif
    if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {

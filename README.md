@@ -19,6 +19,8 @@ What the patch changes:
   TV picks the source", on by default), and a cast file's head is read too, so Dolby Vision works for casts as well.
 - Pictures the TV can't decode (HEVC 4:2:2 / 4:4:4 "Range Extensions", AVC 10-bit / 4:2:2 / 4:4:4) are recognised from
   the file's head: LG's player buffered them for ever with no error; now the next source is tried, or the reason shown.
+- A stream that failed is left out by its file too (name and size), not only by its address: AIOStreams on ElfHosted
+  gives the same file a new address each time, so auto-pick tried the same file five times.
 - dv-hls playback: the TV's player gets its own buffer control (start after 4 s, hold up to 20 s), so a 60-70 Mb/s
   4K remux plays without stalls (before: 8-12 a minute).
 - Audio track choice: within the wanted language, a track the TV plays as it is (E-AC3, AC3, AAC) comes before
