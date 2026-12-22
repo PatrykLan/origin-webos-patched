@@ -108,10 +108,10 @@ index f8efbbe..866d25f 100644
                                           enhancement layer), -1 not known yet */
  int mkv_has_index(MkvSession *s);
 diff --git a/src/core/recs.c b/src/core/recs.c
-index 50c57ba..e27c024 100644
+index 966b8e8..e736a26 100644
 --- a/src/core/recs.c
 +++ b/src/core/recs.c
-@@ -18,7 +18,7 @@
+@@ -19,7 +19,7 @@
  #include <string.h>
  #include <time.h>
  
@@ -121,7 +121,7 @@ index 50c57ba..e27c024 100644
  #define RESULT_AGE (12 * 3600)
  #define INFLIGHT \
 diff --git a/src/core/stremio.c b/src/core/stremio.c
-index 52bc1a8..d7215d6 100644
+index 382c6a2..aae191d 100644
 --- a/src/core/stremio.c
 +++ b/src/core/stremio.c
 @@ -1336,6 +1336,30 @@ int sb_live_search_available(void) {
@@ -156,10 +156,10 @@ index 52bc1a8..d7215d6 100644
  /* The picture sizes asked for: the big ones where the device can afford them. A desktop always (its screen is bigger
     and finer than a TV's share of it); a webOS TV with the memory the Home billboard asks for (board.c bill_hi: over 2.5
 diff --git a/src/core/stremio.h b/src/core/stremio.h
-index 96d401e..45f5ea6 100644
+index 9ddc509..09ecdfa 100644
 --- a/src/core/stremio.h
 +++ b/src/core/stremio.h
-@@ -241,4 +241,5 @@ int sb_stream_subs(const Stream *s, SubEntry **out);
+@@ -247,4 +247,5 @@ int sb_stream_subs(const Stream *s, SubEntry **out);
  
  /* ---- search ---- */
  unsigned sb_suggest(const char *q, void (*cb)(ItemList *list, char names[6][128], int nnames, void *ud), void *ud);
@@ -219,10 +219,10 @@ index cf459a3..4fa9ad9 100644
      if (*p == '"' || *p == '\\') {
        out[n++] = '\\';
 diff --git a/src/screens/detail.c b/src/screens/detail.c
-index 1cd7d34..06b01a3 100644
+index 255eb2b..cfc37a2 100644
 --- a/src/screens/detail.c
 +++ b/src/screens/detail.c
-@@ -954,6 +954,7 @@ typedef struct {
+@@ -955,6 +955,7 @@ typedef struct {
    float tagW;
    const char *ov;
    char rel[64], src[512], tag[96], title[300], info[160], ovb[300];
@@ -230,7 +230,7 @@ index 1cd7d34..06b01a3 100644
  } EpRec;
  static struct {
    int ok;
-@@ -1116,7 +1117,10 @@ static void ep_make(EpRec *r, int i) {
+@@ -1117,7 +1118,10 @@ static void ep_make(EpRec *r, int i) {
    int season = (int)js_num(v, "season", -1);
    r->src[0] = 0;
    const char *th = js_str(v, "thumbnail", NULL);
@@ -242,7 +242,7 @@ index 1cd7d34..06b01a3 100644
      snprintf(r->src, sizeof r->src, "%s", th);
    else if (sb_is_imdb(ID()) && season >= 0)
      snprintf(r->src, sizeof r->src, "https://episodes.metahub.space/%s/%d/%d/w780.jpg", ID(), season, r->epNum);
-@@ -2140,6 +2144,11 @@ static void draw_ep(int i, float x, float y) {
+@@ -2141,6 +2145,11 @@ static void draw_ep(int i, float x, float y) {
    /* stills cut to the card with their corners once (the plain image program draws them) */
    GLuint t = src[0] ? img_get_shaped(src, (int)TW, (int)TH, 18, 1) : 0;
    int fb = !src[0] || img_shaped_failed(src, (int)TW, (int)TH, 18, 1);
@@ -255,10 +255,10 @@ index 1cd7d34..06b01a3 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 81b0407..5705524 100644
+index d1de6ff..86b1aa8 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
-@@ -613,6 +613,10 @@ static struct {
+@@ -615,6 +615,10 @@ static struct {
      double target, t0;
      char err[160];
    } r81;
@@ -269,7 +269,7 @@ index 81b0407..5705524 100644
  } P;
  /* the film's loads read ahead as Settings > Playback > Buffer ahead says (a desktop's player; #44); a trailer the
     standard way */
-@@ -2500,6 +2504,12 @@ static void audio_read(AudioTracks *a) {
+@@ -2521,6 +2525,12 @@ static void audio_read(AudioTracks *a) {
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
      audiolang_for(P.type, P.id, P.langPri, P.langFb);
@@ -282,7 +282,7 @@ index 81b0407..5705524 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -2520,10 +2530,13 @@ static int audio_file_default(const AudioTracks *a) {
+@@ -2541,10 +2551,13 @@ static int audio_file_default(const AudioTracks *a) {
    int pick = 0, score = -1;
    for (int i = 0; i < a->nFile; i++) {
      const char *lang = a->file[i].lang;
@@ -298,7 +298,7 @@ index 81b0407..5705524 100644
          break;
        }
      if (rank > score) {
-@@ -2851,11 +2864,34 @@ static int audio_file_playable(const AudioTracks *a) {
+@@ -2872,11 +2885,34 @@ static int audio_file_playable(const AudioTracks *a) {
    }
    return pick;
  }
@@ -333,7 +333,7 @@ index 81b0407..5705524 100644
    int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
    if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
      int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
-@@ -3189,11 +3225,22 @@ static void dts_tick(void) {
+@@ -3210,11 +3246,22 @@ static void dts_tick(void) {
      refresh_tray(3);
      if (listed)
        log_audio_tracks();
@@ -356,7 +356,7 @@ index 81b0407..5705524 100644
    if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
      return;
    AudioTracks a;
-@@ -6279,6 +6326,160 @@ static int dts_defer_wanted(void) {
+@@ -6339,6 +6386,160 @@ static int dts_defer_wanted(void) {
    best_audio_of(label, codec, sizeof codec);
    return aud_convert_needed(aud_kind(codec));
  }
@@ -517,7 +517,7 @@ index 81b0407..5705524 100644
  static void dts_defer_tick(void) {
    int listed = mkv_listed(mkv);
    if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
-@@ -6296,6 +6497,8 @@ static void dts_defer_tick(void) {
+@@ -6356,6 +6557,8 @@ static void dts_defer_tick(void) {
      }
      if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
        return;
@@ -526,7 +526,7 @@ index 81b0407..5705524 100644
    }
    pl_load_resume(P.url);
  }
-@@ -6487,7 +6690,7 @@ static void start_video(void) {
+@@ -6548,7 +6751,7 @@ static void start_video(void) {
              swp);
    }
    best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -535,7 +535,7 @@ index 81b0407..5705524 100644
      P.dts.deferUntil = now_() + 4;
    else
      pl_load_resume(P.url);
-@@ -6699,6 +6902,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
+@@ -6760,6 +6963,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
    int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
    sync_stop(0);
    memset(&P, 0, sizeof P);
@@ -544,7 +544,7 @@ index 81b0407..5705524 100644
    P.rateI = keepRate;
    ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
    sub_reset();
-@@ -7122,6 +7327,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
+@@ -7192,6 +7397,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
  }
  void player_play_at(const Stream *s, const char *type, const char *id, const char *vid, double pos) {
    autoPick = autoFromStart = 0; /* (a phone casting picked it) */
@@ -552,7 +552,7 @@ index 81b0407..5705524 100644
    open_title(type, id);
    play_stream(s, vid, pos > 0 ? pos : 0);
  }
-@@ -8071,7 +8277,9 @@ void player_tick(float dt) {
+@@ -8160,7 +8366,9 @@ void player_tick(float dt) {
    }
  #endif
    if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
@@ -598,41 +598,41 @@ index 4eb869d..0eaa924 100644
      else if (R.still[0]) {
        float asp;
 diff --git a/src/screens/settings.c b/src/screens/settings.c
-index 19a8eef..2766705 100644
+index 23eab45..99bfc00 100644
 --- a/src/screens/settings.c
 +++ b/src/screens/settings.c
-@@ -398,7 +398,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
+@@ -404,7 +404,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
  #define MAXROWS MAX_ADDON_ROWS
  /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
     different category do not conflict here */
--static Setting playBase[17], playS[17];
-+static Setting playBase[18], playS[18]; /* [17]: local patch, castTvPicks */
+-static Setting playBase[18], playS[18];
++static Setting playBase[19], playS[19]; /* [18]: local patch, castTvPicks */
  static Setting subsS[15];
- static Setting audS[3];
+ static Setting audS[4];
  static Setting lookS[7];
-@@ -1206,6 +1206,7 @@ static void play_layout(void) {
+@@ -1216,6 +1216,7 @@ static void play_layout(void) {
    playS[n++] = playBase[15];
  #if SB_HAS_USB
    iUsb = n;
-+  playS[n++] = playBase[17]; /* (local patch) */
++  playS[n++] = playBase[18]; /* (local patch) */
    playS[n++] = playBase[5];
  #endif
    int lw = rank_lang_wanted(), np = 0, na = 0;
-@@ -1363,6 +1364,9 @@ static void build(void) {
-   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
+@@ -1377,6 +1378,9 @@ static void build(void) {
+         OO, 2, "false");
    set_s(&playBase[14], "matchFrameRate", "Match the film's frame rate",
          "The TV switches to the film's refresh rate; the screen goes black for a moment", OO, 2, "false");
-+  set_s(&playBase[17], "castTvPicks", "Phone casts: the TV picks the source",
++  set_s(&playBase[18], "castTvPicks", "Phone casts: the TV picks the source",
 +        "A film sent from a phone plays the source this TV would pick. Off, the phone's own choice plays", OO, 2,
 +        "true");
    set_s(&playBase[13], "holdToBoost", "Hold Play/Pause for 2x",
          "Hold while playing; release to restore the previous speed", OO, 2, "false");
    set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays in the focused card after a few seconds", OO,
 diff --git a/src/screens/similar.c b/src/screens/similar.c
-index eab9c2f..c8b8066 100644
+index 85b6939..08de67e 100644
 --- a/src/screens/similar.c
 +++ b/src/screens/similar.c
-@@ -467,7 +467,7 @@ static void tm_publish(void) {
+@@ -459,7 +459,7 @@ static void tm_publish(void) {
      snprintf(it->id, sizeof it->id, "%s", tt);
      snprintf(it->type, sizeof it->type, "%s", c->kind == 't' ? "series" : "movie");
      snprintf(it->name, sizeof it->name, "%s", c->title);
