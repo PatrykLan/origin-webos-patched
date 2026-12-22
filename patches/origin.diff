@@ -40,7 +40,7 @@ index df06a29..e464b4a 100644
  void best_tick(void); /* once a frame: hands back worker results, runs the waits */
  #endif
 diff --git a/src/core/castlink.c b/src/core/castlink.c
-index 4b15e8e..51b22d9 100644
+index 4b15e8e..35a44b0 100644
 --- a/src/core/castlink.c
 +++ b/src/core/castlink.c
 @@ -47,8 +47,15 @@ static void on_play(const CastPlay *p) {
@@ -50,8 +50,8 @@ index 4b15e8e..51b22d9 100644
 -  player_next_subs(urls, langs, p->nsubs);
    player_next_art(p->title, p->poster, p->background, p->logo);
 +  /* local patch: the TV picks the source as for a play from its own remote (the add-on's order), when the phone sent
-+     a title it knows; the phone's link plays only when that is off or there is no id */
-+  if (*p->id && strcmp(store_get("castTvPicks", "true"), "false")) {
++     a title it knows; the phone's link plays only when there is no id */
++  if (*p->id) {
 +    fprintf(stderr, "[cast] the TV picks the source for %s\n", vid);
 +    player_choose_best(type, id, vid);
 +    return;
@@ -649,37 +649,6 @@ index 4eb869d..0eaa924 100644
      } /* the episode list's own cut of the still */
      else if (R.still[0]) {
        float asp;
-diff --git a/src/screens/settings.c b/src/screens/settings.c
-index 23eab45..99bfc00 100644
---- a/src/screens/settings.c
-+++ b/src/screens/settings.c
-@@ -404,7 +404,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
- #define MAXROWS MAX_ADDON_ROWS
- /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
-    different category do not conflict here */
--static Setting playBase[18], playS[18];
-+static Setting playBase[19], playS[19]; /* [18]: local patch, castTvPicks */
- static Setting subsS[15];
- static Setting audS[4];
- static Setting lookS[7];
-@@ -1216,6 +1216,7 @@ static void play_layout(void) {
-   playS[n++] = playBase[15];
- #if SB_HAS_USB
-   iUsb = n;
-+  playS[n++] = playBase[18]; /* (local patch) */
-   playS[n++] = playBase[5];
- #endif
-   int lw = rank_lang_wanted(), np = 0, na = 0;
-@@ -1377,6 +1378,9 @@ static void build(void) {
-         OO, 2, "false");
-   set_s(&playBase[14], "matchFrameRate", "Match the film's frame rate",
-         "The TV switches to the film's refresh rate; the screen goes black for a moment", OO, 2, "false");
-+  set_s(&playBase[18], "castTvPicks", "Phone casts: the TV picks the source",
-+        "A film sent from a phone plays the source this TV would pick. Off, the phone's own choice plays", OO, 2,
-+        "true");
-   set_s(&playBase[13], "holdToBoost", "Hold Play/Pause for 2x",
-         "Hold while playing; release to restore the previous speed", OO, 2, "false");
-   set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays in the focused card after a few seconds", OO,
 diff --git a/src/screens/similar.c b/src/screens/similar.c
 index 85b6939..08de67e 100644
 --- a/src/screens/similar.c

@@ -15,8 +15,8 @@ What the patch changes:
   profile 8 with a DD+/AC3/AAC sound plays from that server; subtitles are still read from the file, and any error
   goes back to the file itself at the same place. Without the setting nothing changes. When the server doesn't answer
   within a second, the file plays as usual.
-- Casts from a phone: the TV picks the source as for a play from its own remote (Settings > Playback, "Phone casts: the
-  TV picks the source", on by default), and a cast file's head is read too, so Dolby Vision works for casts as well.
+- Casts from a phone: the TV always picks the source as for a play from its own remote (the phone's link plays only
+  when it sent no title id), and a cast file's head is read too, so Dolby Vision works for casts as well.
 - Pictures the TV can't decode (HEVC 4:2:2 / 4:4:4 "Range Extensions", AVC 10-bit / 4:2:2 / 4:4:4) are recognised from
   the file's head: LG's player buffered them for ever with no error; now the next source is tried, or the reason shown.
 - A stream that failed is left out by its file too (name and size), not only by its address: AIOStreams on ElfHosted
