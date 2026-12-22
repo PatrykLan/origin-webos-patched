@@ -1,0 +1,15 @@
+{
+  "id": "io.github.betterstremio.origin",
+  "version": "3.3.10",
+  "type": "native",
+  "title": "Origin",
+  "appDescription": "Stremio and Nuvio accounts on your LG TV: artwork, trailers, the best stream in one press, subtitles, torrents. Unofficial.",
+  "iconUri": "https://patryklan.github.io/origin-webos-patched/icon.png",
+  "sourceUrl": "https://github.com/PatrykLan/origin-webos-patched",
+  "rootRequired": false,
+  "ipkUrl": "https://github.com/PatrykLan/origin-webos-patched/releases/download/v3.3.10-patched/io.github.betterstremio.origin_3.3.10_arm.ipk",
+  "ipkHash": {
+    "sha256": "1eae7ce934ec4cf8288ce97d691ed512eb4977944b15bf31e7f37b526af00cb1"
+  },
+  "releaseNotes": "Origin 3.3.10 with patches/origin.diff (sharper pictures, TMDB episode stills, original audio for anime ids, optional Dolby Vision 8 through a dv-hls server, pictures the TV can't decode skipped; see the README)."
+}
