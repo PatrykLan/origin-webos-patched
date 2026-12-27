@@ -1,49 +1,8 @@
-diff --git a/src/core/best.c b/src/core/best.c
-index 4af6b9b..6b53f5a 100644
---- a/src/core/best.c
-+++ b/src/core/best.c
-@@ -2166,10 +2166,23 @@ void best_skip(const char *url) {
-   if (url && *url)
-     skipped[nSkipped++ % 24] = url_hash(url);
- }
-+/* local patch: some addons seal each answer's links anew (AIOStreams on ElfHosted: the same file has another address
-+   every time it is asked), so a failed stream came back under a new address and was picked again, five times. The
-+   file it played is left out too: its name with its size, as the addon told them */
-+static unsigned long long file_key(const char *filename, double size) {
-+  char k[300];
-+  snprintf(k, sizeof k, "%s|%.0f", filename, size);
-+  return url_hash(k) ^ 0x9e3779b97f4a7c15ull;
-+}
-+void best_skip_file(const char *filename, double size) {
-+  if (filename && *filename && size > 0)
-+    skipped[nSkipped++ % 24] = file_key(filename, size);
-+}
- static int was_skipped(const Stream *s) {
-   unsigned long long h = url_hash(s->url);
-+  unsigned long long f = s->filename[0] && s->size > 0 ? file_key(s->filename, s->size) : 0;
-   for (int i = 0; i < nSkipped && i < 24; i++)
--    if (skipped[i] == h)
-+    if (skipped[i] == h || (f && skipped[i] == f))
-       return 1;
-   return 0;
- }
-diff --git a/src/core/best.h b/src/core/best.h
-index df06a29..e464b4a 100644
---- a/src/core/best.h
-+++ b/src/core/best.h
-@@ -223,6 +223,7 @@ unsigned best_choose_preferred(const char *type, const char *vid, int durMin, Be
- void best_choose_cancel(unsigned tok);
- void best_skip(
-     const char *url); /* a stream that failed to play: left out of the next choices (until the app restarts) */
-+void best_skip_file(const char *filename, double size); /* local patch: the same, by its file (name and size) */
- 
- void best_tick(void); /* once a frame: hands back worker results, runs the waits */
- #endif
 diff --git a/src/core/castlink.c b/src/core/castlink.c
-index 4b15e8e..35a44b0 100644
+index d5c9d09..79d491f 100644
 --- a/src/core/castlink.c
 +++ b/src/core/castlink.c
-@@ -47,8 +47,15 @@ static void on_play(const CastPlay *p) {
+@@ -48,8 +48,15 @@ static void on_play(const CastPlay *p) {
      urls[i] = p->subs[i].url;
      langs[i] = p->subs[i].lang;
    }
@@ -61,10 +20,10 @@ index 4b15e8e..35a44b0 100644
  }
  static void on_cmd(int cmd, double pos) {
 diff --git a/src/core/mkvsubs.c b/src/core/mkvsubs.c
-index c21263b..5ddefe9 100644
+index 0250798..71d7452 100644
 --- a/src/core/mkvsubs.c
 +++ b/src/core/mkvsubs.c
-@@ -2284,7 +2284,7 @@ static void fallback(MkvSession *s, const char *why) {
+@@ -2337,7 +2337,7 @@ static void fallback(MkvSession *s, const char *why) {
    s->state = MKV_FALLBACK;
    snprintf(s->err, sizeof s->err, "%s", why);
    unlock(s);
@@ -73,7 +32,7 @@ index c21263b..5ddefe9 100644
  }
  static int probe(MkvSession *s) {
    unsigned char *b;
-@@ -2738,10 +2738,15 @@ static void *session_main(void *arg) {
+@@ -2798,10 +2798,15 @@ static void *session_main(void *arg) {
          for (int k = 0; k < s->nts; k++)
            have += s->ts[k].n;
          unlock(s);
@@ -88,9 +47,9 @@ index c21263b..5ddefe9 100644
 +          fprintf(stderr, "[mkv] reads refused (%s: %s), try %d: again\n", errname(e), net_range_why(s->net),
 +                  s->fails);
        }
+       lock(s);
        if (e) {
-         s->backoffMs = s->backoffMs * 2;
-@@ -2783,7 +2788,7 @@ static void *session_main(void *arg) {
+@@ -2847,7 +2852,7 @@ static void *session_main(void *arg) {
          int have = 0;
          for (int k = 0; k < s->nts; k++)
            have += s->ts[k].n;
@@ -99,13 +58,12 @@ index c21263b..5ddefe9 100644
            unlock(s);
            fallback(s, errname(e));
            break;
-@@ -2973,6 +2978,36 @@ int mkv_dovi(MkvSession *s, int *el) {
+@@ -3040,6 +3045,29 @@ int mkv_dovi(MkvSession *s, int *el) {
    unlock(s);
    return p;
  }
-+/* local patch: a picture TV decoders don't take (their HEVC and AVC are 4:2:0): HEVC Range Extensions in 4:2:2 or
-+   4:4:4 (hvcC chromaFormat), AVC High 10 / 4:2:2 / 4:4:4 (avcC profile 110 / 122 / 244). 1 and why in out; 0 when it is a usual
-+   one or not known */
++/* local patch: an AVC picture TV decoders don't take (their AVC is 8-bit 4:2:0): High 10 / 4:2:2 / 4:4:4 (avcC profile
++   110 / 122 / 244; HEVC's chroma is mkv_video_chroma). 1 and why in out; 0 when it is a usual one or not known */
 +int mkv_video_unsupported(MkvSession *s, char *out, int cap) {
 +  if (!s || cap <= 0)
 +    return 0;
@@ -118,13 +76,7 @@ index c21263b..5ddefe9 100644
 +      if (t->type != 1)
 +        continue;
 +      const unsigned char *p = t->priv;
-+      if (p && !strcmp(t->codec, "V_MPEGH/ISO/HEVC") && t->privLen >= 23) {
-+        int prof = p[1] & 0x1f, chroma = p[16] & 3, depth = (p[17] & 7) + 8;
-+        if (chroma == 2 || chroma == 3) {
-+          snprintf(out, cap, "HEVC %s %d-bit (profile %d)", chroma == 3 ? "4:4:4" : "4:2:2", depth, prof);
-+          bad = 1;
-+        }
-+      } else if (p && !strcmp(t->codec, "V_MPEG4/ISO/AVC") && t->privLen >= 4 && (p[1] == 110 || p[1] == 122 || p[1] == 244)) {
++      if (p && !strcmp(t->codec, "V_MPEG4/ISO/AVC") && t->privLen >= 4 && (p[1] == 110 || p[1] == 122 || p[1] == 244)) {
 +        snprintf(out, cap, "AVC %s (profile %d)", p[1] == 244 ? "4:4:4" : p[1] == 122 ? "4:2:2" : "10-bit (Hi10P)", p[1]);
 +        bad = 1;
 +      }
@@ -137,22 +89,22 @@ index c21263b..5ddefe9 100644
    if (!s || cap <= 0)
      return 0;
 diff --git a/src/core/mkvsubs.h b/src/core/mkvsubs.h
-index f8efbbe..866d25f 100644
+index daaf3da..45a3fc2 100644
 --- a/src/core/mkvsubs.h
 +++ b/src/core/mkvsubs.h
 @@ -45,6 +45,7 @@ int mkv_tracks(MkvSession *s, MkvTrack *out, int max);
  int mkv_audio_tracks(MkvSession *s, MkvAudio *out,
                       int max); /* once listed: codec (A_DTS, A_AC3...), language, channels */
  int mkv_video_codec(MkvSession *s, char *out, int cap);
-+int mkv_video_unsupported(MkvSession *s, char *out, int cap); /* (local patch) a 4:2:2 / 4:4:4 picture TVs don't decode */
++int mkv_video_unsupported(MkvSession *s, char *out, int cap); /* (local patch) AVC 10-bit / 4:2:2 / 4:4:4 TVs don't decode */
  int mkv_dovi(MkvSession *s, int *el); /* once listed: the first video track's Dolby Vision profile (0 none; *el: an
                                           enhancement layer), -1 not known yet */
- int mkv_has_index(MkvSession *s);
+ /* the first video track's chroma format when it is HEVC and its hvcC is in the head (0 grey, 1 4:2:0, 2 4:2:2,
 diff --git a/src/core/recs.c b/src/core/recs.c
-index 966b8e8..e736a26 100644
+index ce89bb6..e7127b4 100644
 --- a/src/core/recs.c
 +++ b/src/core/recs.c
-@@ -19,7 +19,7 @@
+@@ -20,7 +20,7 @@
  #include <string.h>
  #include <time.h>
  
@@ -162,10 +114,10 @@ index 966b8e8..e736a26 100644
  #define RESULT_AGE (12 * 3600)
  #define INFLIGHT \
 diff --git a/src/core/stremio.c b/src/core/stremio.c
-index 382c6a2..aae191d 100644
+index 86046f7..0667f23 100644
 --- a/src/core/stremio.c
 +++ b/src/core/stremio.c
-@@ -1336,6 +1336,30 @@ int sb_live_search_available(void) {
+@@ -1865,6 +1865,30 @@ int sb_video_search_available(void) {
    return available;
  }
  
@@ -197,17 +149,17 @@ index 382c6a2..aae191d 100644
  /* The picture sizes asked for: the big ones where the device can afford them. A desktop always (its screen is bigger
     and finer than a TV's share of it); a webOS TV with the memory the Home billboard asks for (board.c bill_hi: over 2.5
 diff --git a/src/core/stremio.h b/src/core/stremio.h
-index 9ddc509..09ecdfa 100644
+index aa9e2a0..98ea35d 100644
 --- a/src/core/stremio.h
 +++ b/src/core/stremio.h
-@@ -247,4 +247,5 @@ int sb_stream_subs(const Stream *s, SubEntry **out);
- 
+@@ -337,4 +337,5 @@ int sb_stream_subs(const Stream *s, SubEntry **out);
  /* ---- search ---- */
+ const char *sb_suggest_headers(char *buf, size_t cap); /* the request headers that ask for the language chosen */
  unsigned sb_suggest(const char *q, void (*cb)(ItemList *list, char names[6][128], int nnames, void *ud), void *ud);
 +int sb_tvdb_ep_upgrade(const char *thumb, const char *vid, const char *imdb, int season, int episode, const char *size, char *out, size_t cap);
  #endif
 diff --git a/src/core/update.c b/src/core/update.c
-index 3b8ddda..7d350f4 100644
+index e0d7253..0ae2fcf 100644
 --- a/src/core/update.c
 +++ b/src/core/update.c
 @@ -40,15 +40,15 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
@@ -260,10 +212,10 @@ index cf459a3..4fa9ad9 100644
      if (*p == '"' || *p == '\\') {
        out[n++] = '\\';
 diff --git a/src/screens/detail.c b/src/screens/detail.c
-index 255eb2b..cfc37a2 100644
+index 9d2d66e..df9d940 100644
 --- a/src/screens/detail.c
 +++ b/src/screens/detail.c
-@@ -955,6 +955,7 @@ typedef struct {
+@@ -1028,6 +1028,7 @@ typedef struct {
    float tagW;
    const char *ov;
    char rel[64], src[512], tag[96], title[300], info[160], ovb[300];
@@ -271,7 +223,7 @@ index 255eb2b..cfc37a2 100644
  } EpRec;
  static struct {
    int ok;
-@@ -1117,7 +1118,10 @@ static void ep_make(EpRec *r, int i) {
+@@ -1190,7 +1191,10 @@ static void ep_make(EpRec *r, int i) {
    int season = (int)js_num(v, "season", -1);
    r->src[0] = 0;
    const char *th = js_str(v, "thumbnail", NULL);
@@ -283,7 +235,7 @@ index 255eb2b..cfc37a2 100644
      snprintf(r->src, sizeof r->src, "%s", th);
    else if (sb_is_imdb(ID()) && season >= 0)
      snprintf(r->src, sizeof r->src, "https://episodes.metahub.space/%s/%d/%d/w780.jpg", ID(), season, r->epNum);
-@@ -2141,6 +2145,11 @@ static void draw_ep(int i, float x, float y) {
+@@ -2268,6 +2272,11 @@ static void draw_ep(int i, float x, float y, int ovMax) {
    /* stills cut to the card with their corners once (the plain image program draws them) */
    GLuint t = src[0] ? img_get_shaped(src, (int)TW, (int)TH, 18, 1) : 0;
    int fb = !src[0] || img_shaped_failed(src, (int)TW, (int)TH, 18, 1);
@@ -296,10 +248,10 @@ index 255eb2b..cfc37a2 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index d1de6ff..1e99c19 100644
+index 288a971..3f6deec 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
-@@ -615,6 +615,10 @@ static struct {
+@@ -675,6 +675,10 @@ static struct {
      double target, t0;
      char err[160];
    } r81;
@@ -308,18 +260,9 @@ index d1de6ff..1e99c19 100644
 +    int on, failed, num, cast; /* cast: a phone sent it (its label is only the title) */
 +  } dvpi;
  } P;
- /* the film's loads read ahead as Settings > Playback > Buffer ahead says (a desktop's player; #44); a trailer the
-    standard way */
-@@ -845,6 +849,8 @@ static void fail(const char *t) {
-   P.canNext = P.st.url[0] && strcmp(P.type, "other") && !P.isTrailer;
-   if (P.canNext)
-     best_skip(P.st.url); /* OK picks the best of the others */
-+  if (P.canNext)
-+    best_skip_file(P.st.filename, P.st.size); /* local patch: also under the address the addon gives it next time */
-   int autoGo = P.canNext && autoPick && !P.pictured && autoTries < AUTO_TRIES;
-   P.autoNextAt = autoGo ? now_() + 1.5 : 0;
-   if (autoGo)
-@@ -2521,6 +2527,12 @@ static void audio_read(AudioTracks *a) {
+ #if SB_AUDIO_DELAY
+ /* the sound earlier or later than the picture, in ms: a soundbar's or Bluetooth headphones' own delay, so it is this
+@@ -3023,6 +3027,12 @@ static void audio_read(AudioTracks *a) {
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
      audiolang_for(P.type, P.id, P.langPri, P.langFb);
@@ -332,23 +275,20 @@ index d1de6ff..1e99c19 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -2541,10 +2553,13 @@ static int audio_file_default(const AudioTracks *a) {
+@@ -3057,7 +3067,11 @@ static int audio_file_default(const AudioTracks *a) {
+   int nw = want_order(want);
    int pick = 0, score = -1;
    for (int i = 0; i < a->nFile; i++) {
-     const char *lang = a->file[i].lang;
--    int rank = a->file[i].def;
+-    int rank = audio_rank(want, nw, a->file[i].lang, a->file[i].name, a->file[i].def);
 +    /* local patch: within a language, a track the TV plays as it is (E-AC3, AC3, AAC...) above one it can't (DTS,
 +       TrueHD): a Blu-ray remux's "compatibility" E-AC3 passes through (Atmos kept) and can go through dv-hls, where
 +       the DTS beside it is converted to Dolby Digital and keeps the picture in HDR10 */
-+    int rank = a->file[i].def + (!SB_WINDOWED && !aud_kind(a->file[i].codec) ? 2 : 0);
-     for (int k = 0; k < nw; k++)
-       if (lang_match(lang, want[k])) {
--        rank += 2 * (4 - k); /* (a language always above the file's own default flag) */
-+        rank += 4 * (4 - k); /* (a language always above the file's own default flag) */
-         break;
-       }
++    int rank = 4 * audio_rank(want, nw, a->file[i].lang, a->file[i].name, 0) + a->file[i].def +
++               (!SB_WINDOWED && !aud_kind(a->file[i].codec) ? 2 : 0);
      if (rank > score) {
-@@ -2872,11 +2887,34 @@ static int audio_file_playable(const AudioTracks *a) {
+       score = rank;
+       pick = i;
+@@ -3386,11 +3400,34 @@ static int audio_file_playable(const AudioTracks *a) {
    }
    return pick;
  }
@@ -359,7 +299,7 @@ index d1de6ff..1e99c19 100644
  static void audio_file_select(int ord) {
    AudioTracks a;
    audio_read(&a);
-   if (ord < 0 || ord >= a.nFile || (P.dts.conv && ord == P.dts.convOrd))
+   if (ord < 0 || ord >= a.nFile)
      return;
 +  if (P.dvpi.on) { /* local patch: another track: the server's stream again with that one, from the place reached */
 +    char u[4096];
@@ -380,20 +320,20 @@ index d1de6ff..1e99c19 100644
 +    refresh_tray(3);
 +    return;
 +  }
-   int kind = aud_kind(a.file[ord].codec), j = a.map[ord];
-   if (SB_HAS_DTS && !SB_WINDOWED && !P.dts.fellBack && (aud_convert_needed(kind) || (j < 0 && dts_allowed(kind)))) {
-     int prev = P.dts.prevPick; /* converting already: the track the TV played before it */
-@@ -3210,11 +3248,22 @@ static void dts_tick(void) {
-     refresh_tray(3);
-     if (listed)
+   /* (chosen in the tray, or by a phone: not by the app. Kept once the choice is taken: a track that cannot be played
+      leaves the one kept before) */
+   const char *lang = a.file[ord].lang, *name = a.file[ord].name;
+@@ -3754,11 +3791,22 @@ static void dts_tick(void) {
        log_audio_tracks();
+     if (listed && tv_cannot_decode_chroma())
+       return;
 +    char vbad[64];
 +    if (listed && SB_WEBOS && !P.pictured && mkv_video_unsupported(mkv, vbad, sizeof vbad)) {
-+      /* local patch: the TV's player takes such a file and buffers it for ever, with no error: said at once */
++      /* local patch: AVC in 10-bit, 4:2:2 or 4:4:4 (HEVC's chroma is checked above): the TV's player takes such a
++         file and buffers it for ever, with no error: said at once */
 +      fprintf(stderr, "[player] the picture is %s: this TV doesn't decode it\n", vbad);
-+      char why[160];
-+      snprintf(why, sizeof why, "%s %s", T("This TV can't decode this picture:"), vbad);
-+      fail(why);
++      P.dts.deferUntil = 0;
++      fail(T("The video format isn’t supported by this TV"));
 +      return;
 +    }
    }
@@ -406,7 +346,7 @@ index d1de6ff..1e99c19 100644
    if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
      return;
    AudioTracks a;
-@@ -6339,6 +6388,162 @@ static int dts_defer_wanted(void) {
+@@ -7290,6 +7338,162 @@ static int dts_defer_wanted(void) {
    best_audio_of(label, codec, sizeof codec);
    return aud_convert_needed(aud_kind(codec));
  }
@@ -569,7 +509,7 @@ index d1de6ff..1e99c19 100644
  static void dts_defer_tick(void) {
    int listed = mkv_listed(mkv);
    if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
-@@ -6356,6 +6561,8 @@ static void dts_defer_tick(void) {
+@@ -7307,6 +7511,8 @@ static void dts_defer_tick(void) {
      }
      if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
        return;
@@ -578,7 +518,7 @@ index d1de6ff..1e99c19 100644
    }
    pl_load_resume(P.url);
  }
-@@ -6548,7 +6755,7 @@ static void start_video(void) {
+@@ -7586,7 +7792,7 @@ static void start_video(void) {
              swp);
    }
    best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -587,7 +527,7 @@ index d1de6ff..1e99c19 100644
      P.dts.deferUntil = now_() + 4;
    else
      pl_load_resume(P.url);
-@@ -6760,6 +6967,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
+@@ -7816,6 +8022,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
    int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
    sync_stop(0);
    memset(&P, 0, sizeof P);
@@ -596,15 +536,15 @@ index d1de6ff..1e99c19 100644
    P.rateI = keepRate;
    ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
    sub_reset();
-@@ -7192,6 +7401,7 @@ void player_next_art(const char *name, const char *poster, const char *bg, const
- }
- void player_play_at(const Stream *s, const char *type, const char *id, const char *vid, double pos) {
+@@ -8370,6 +8578,7 @@ void player_play_at(const Stream *s, const char *type, const char *id, const cha
+   if (kids_active() || !iptv_allowed(id) || !iptv_allowed(vid))
+     return;
    autoPick = autoFromStart = 0; /* (a phone casting picked it) */
 +  dvpiCastNext = 1;             /* (local patch: no release name to go by: the file's head decides) */
-   open_title(type, id);
+   open_title(type, id, 0);
+   castOpen = 1;
    play_stream(s, vid, pos > 0 ? pos : 0);
- }
-@@ -8160,7 +8370,9 @@ void player_tick(float dt) {
+@@ -9592,7 +9801,9 @@ void player_tick(float dt) {
    }
  #endif
    if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
@@ -616,10 +556,10 @@ index d1de6ff..1e99c19 100644
        P.r81.release = 0;
        fprintf(stderr, "[player] error, the fallback URL\n");
 diff --git a/src/screens/revpanel.c b/src/screens/revpanel.c
-index 4eb869d..0eaa924 100644
+index 82ec301..dcbb9fb 100644
 --- a/src/screens/revpanel.c
 +++ b/src/screens/revpanel.c
-@@ -77,7 +77,7 @@ static struct {
+@@ -80,7 +80,7 @@ static struct {
    /* laid out once per change (the answers, the language, the library, what is opened): never per frame */
    unsigned lay, rvVer, lg, lv;
    int layExp, laySel;
@@ -628,7 +568,7 @@ index 4eb869d..0eaa924 100644
    int logoOn, layLogo;
    int synN, synMax, nShown;
    const RevTile *tiles[6];
-@@ -544,7 +544,10 @@ static void layout(void) {
+@@ -557,7 +557,10 @@ static void layout(void) {
      snprintf(R.info, sizeof R.info, "%s%s%s", rt, rt[0] && d[0] ? "  \xc2\xb7  " : "", d);
      snprintf(R.syn, sizeof R.syn, "%s", js_str(v, "overview", js_str(v, "description", "")));
      const char *th = js_str(v, "thumbnail", NULL);
@@ -640,7 +580,7 @@ index 4eb869d..0eaa924 100644
        snprintf(R.still, sizeof R.still, "%s", th);
      else if (sb_is_imdb(R.it.id))
        snprintf(R.still, sizeof R.still, "https://episodes.metahub.space/%s/%d/%d/w780.jpg", R.it.id, R.season,
-@@ -1112,6 +1115,8 @@ static void draw_left(float x, float top, int rtl) {
+@@ -1127,6 +1130,8 @@ static void draw_left(float x, float top, int rtl) {
      float u0 = 0, v0 = 0, u1 = 1, v1 = 1, rad = 0;
      if (R.still[0] && is_ep()) {
        t = img_get_shaped(R.still, 589, 331, 18, 1);
@@ -650,10 +590,10 @@ index 4eb869d..0eaa924 100644
      else if (R.still[0]) {
        float asp;
 diff --git a/src/screens/similar.c b/src/screens/similar.c
-index 85b6939..08de67e 100644
+index f45dd25..8a8c407 100644
 --- a/src/screens/similar.c
 +++ b/src/screens/similar.c
-@@ -459,7 +459,7 @@ static void tm_publish(void) {
+@@ -463,7 +463,7 @@ static void tm_publish(void) {
      snprintf(it->id, sizeof it->id, "%s", tt);
      snprintf(it->type, sizeof it->type, "%s", c->kind == 't' ? "series" : "movie");
      snprintf(it->name, sizeof it->name, "%s", c->title);
