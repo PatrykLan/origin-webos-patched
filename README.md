@@ -24,6 +24,8 @@ What the patch changes:
 - Audio track choice, for a TV passing sound to a receiver: within the wanted language a 5.1 / 7.1 E-AC3 or AC3
   comes first (it passes as it is, and can go through dv-hls), then a stereo track (lossless first), then DTS /
   TrueHD (converted to Dolby Digital 5.1), last a 5.1 FLAC / PCM / AAC, which the TV decodes and sends on as stereo.
+- Audio tracks on LG, which leaves a file's TrueHD / DTS out of its list: when the usual matching can't tie the
+  file's tracks to the TV's, they are tied by position without those tracks, so the Audio menu can switch.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 
 Taken upstream and dropped from this patch: a failed stream left out by its file when the addon gives it a new address (3.3.17, #494 / #495), HEVC 4:2:2 / 4:4:4 failing at once (#364 / #385), the audio track picked in the menu playing that track when LG lists the file's default track first (3.3.8, #365 / #383), the pointer fix (3.3.3, #331 / #337), bigger pictures and uncompressed textures on TVs with the memory, and the IMDb id lookup for anime ids (3.3.4, #300 / #310 / #328 / #327).
