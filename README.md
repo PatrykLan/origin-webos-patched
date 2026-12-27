@@ -21,8 +21,9 @@ What the patch changes:
   does for HEVC 4:2:2 / 4:4:4: LG's player buffered them for ever with no error; now the next source is tried.
 - dv-hls playback: the TV's player gets its own buffer control (start after 4 s, hold up to 20 s), so a 60-70 Mb/s
   4K remux plays without stalls (before: 8-12 a minute).
-- Audio track choice: within the wanted language, a track the TV plays as it is (E-AC3, AC3, AAC) comes before
-  DTS / TrueHD, so a remux's compatibility E-AC3 passes through and can go through dv-hls.
+- Audio track choice, for a TV passing sound to a receiver: within the wanted language a 5.1 / 7.1 E-AC3 or AC3
+  comes first (it passes as it is, and can go through dv-hls), then a stereo track (lossless first), then DTS /
+  TrueHD (converted to Dolby Digital 5.1), last a 5.1 FLAC / PCM / AAC, which the TV decodes and sends on as stereo.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 
 Taken upstream and dropped from this patch: a failed stream left out by its file when the addon gives it a new address (3.3.17, #494 / #495), HEVC 4:2:2 / 4:4:4 failing at once (#364 / #385), the audio track picked in the menu playing that track when LG lists the file's default track first (3.3.8, #365 / #383), the pointer fix (3.3.3, #331 / #337), bigger pictures and uncompressed textures on TVs with the memory, and the IMDb id lookup for anime ids (3.3.4, #300 / #310 / #328 / #327).

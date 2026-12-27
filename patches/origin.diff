@@ -248,7 +248,7 @@ index 9d2d66e..df9d940 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 288a971..3f6deec 100644
+index 288a971..fcac193 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
 @@ -675,6 +675,10 @@ static struct {
@@ -275,20 +275,34 @@ index 288a971..3f6deec 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -3057,7 +3067,11 @@ static int audio_file_default(const AudioTracks *a) {
+@@ -3052,12 +3062,25 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
+       return 2 * (4 - k) + def;
+   return def;
+ }
++static int aud_reach(const MkvAudio *t) { /* (local patch) 5 best .. 0 worst, see audio_file_default */
++  int kind = aud_kind(t->codec);
++  if (kind)
++    return aud_convert_needed(kind) ? 2 : 0;
++  if (t->channels > 2)
++    return strcasestr(t->codec, "AC3") ? 5 : 1;
++  return strcasestr(t->codec, "FLAC") || strcasestr(t->codec, "PCM") || strcasestr(t->codec, "ALAC") ? 4 : 3;
++}
+ static int audio_file_default(const AudioTracks *a) {
+   const char *want[4];
    int nw = want_order(want);
    int pick = 0, score = -1;
    for (int i = 0; i < a->nFile; i++) {
 -    int rank = audio_rank(want, nw, a->file[i].lang, a->file[i].name, a->file[i].def);
-+    /* local patch: within a language, a track the TV plays as it is (E-AC3, AC3, AAC...) above one it can't (DTS,
-+       TrueHD): a Blu-ray remux's "compatibility" E-AC3 passes through (Atmos kept) and can go through dv-hls, where
-+       the DTS beside it is converted to Dolby Digital and keeps the picture in HDR10 */
-+    int rank = 4 * audio_rank(want, nw, a->file[i].lang, a->file[i].name, 0) + a->file[i].def +
-+               (!SB_WINDOWED && !aud_kind(a->file[i].codec) ? 2 : 0);
++    /* local patch: within a language, the track that reaches the receiver best (TV sound output Pass Through):
++       5.1 / 7.1 E-AC3 or AC3 passes as it is (Atmos and surround kept, and it can go through dv-hls); then a stereo
++       track, lossless first; then DTS / TrueHD the app converts to Dolby Digital 5.1; last a 5.1 / 7.1 FLAC, PCM,
++       AAC... the TV decodes itself and sends on as two channels. The file's default flag only breaks a tie */
++    int rank = 12 * audio_rank(want, nw, a->file[i].lang, a->file[i].name, 0) + a->file[i].def +
++               (SB_WINDOWED ? 0 : 2 * aud_reach(&a->file[i]));
      if (rank > score) {
        score = rank;
        pick = i;
-@@ -3386,11 +3400,34 @@ static int audio_file_playable(const AudioTracks *a) {
+@@ -3386,11 +3409,34 @@ static int audio_file_playable(const AudioTracks *a) {
    }
    return pick;
  }
@@ -323,7 +337,7 @@ index 288a971..3f6deec 100644
    /* (chosen in the tray, or by a phone: not by the app. Kept once the choice is taken: a track that cannot be played
       leaves the one kept before) */
    const char *lang = a.file[ord].lang, *name = a.file[ord].name;
-@@ -3754,11 +3791,22 @@ static void dts_tick(void) {
+@@ -3754,11 +3800,22 @@ static void dts_tick(void) {
        log_audio_tracks();
      if (listed && tv_cannot_decode_chroma())
        return;
@@ -346,7 +360,7 @@ index 288a971..3f6deec 100644
    if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
      return;
    AudioTracks a;
-@@ -7290,6 +7338,162 @@ static int dts_defer_wanted(void) {
+@@ -7290,6 +7347,162 @@ static int dts_defer_wanted(void) {
    best_audio_of(label, codec, sizeof codec);
    return aud_convert_needed(aud_kind(codec));
  }
@@ -509,7 +523,7 @@ index 288a971..3f6deec 100644
  static void dts_defer_tick(void) {
    int listed = mkv_listed(mkv);
    if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
-@@ -7307,6 +7511,8 @@ static void dts_defer_tick(void) {
+@@ -7307,6 +7520,8 @@ static void dts_defer_tick(void) {
      }
      if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
        return;
@@ -518,7 +532,7 @@ index 288a971..3f6deec 100644
    }
    pl_load_resume(P.url);
  }
-@@ -7586,7 +7792,7 @@ static void start_video(void) {
+@@ -7586,7 +7801,7 @@ static void start_video(void) {
              swp);
    }
    best_caps_probe(NULL, NULL); /* (once: kept) */
@@ -527,7 +541,7 @@ index 288a971..3f6deec 100644
      P.dts.deferUntil = now_() + 4;
    else
      pl_load_resume(P.url);
-@@ -7816,6 +8022,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
+@@ -7816,6 +8031,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
    int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
    sync_stop(0);
    memset(&P, 0, sizeof P);
@@ -536,7 +550,7 @@ index 288a971..3f6deec 100644
    P.rateI = keepRate;
    ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
    sub_reset();
-@@ -8370,6 +8578,7 @@ void player_play_at(const Stream *s, const char *type, const char *id, const cha
+@@ -8370,6 +8587,7 @@ void player_play_at(const Stream *s, const char *type, const char *id, const cha
    if (kids_active() || !iptv_allowed(id) || !iptv_allowed(vid))
      return;
    autoPick = autoFromStart = 0; /* (a phone casting picked it) */
@@ -544,7 +558,7 @@ index 288a971..3f6deec 100644
    open_title(type, id, 0);
    castOpen = 1;
    play_stream(s, vid, pos > 0 ? pos : 0);
-@@ -9592,7 +9801,9 @@ void player_tick(float dt) {
+@@ -9592,7 +9810,9 @@ void player_tick(float dt) {
    }
  #endif
    if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
