@@ -19,8 +19,8 @@ What the patch changes:
   when it sent no title id), and a cast file's head is read too, so Dolby Vision works for casts as well.
 - AVC pictures the TV can't decode (10-bit Hi10P, 4:2:2, 4:4:4) are recognised from the file's head, as upstream
   does for HEVC 4:2:2 / 4:4:4: LG's player buffered them for ever with no error; now the next source is tried.
-- dv-hls playback: the TV's player gets its own buffer control (start after 4 s, hold up to 20 s), so a 60-70 Mb/s
-  4K remux plays without stalls (before: 8-12 a minute).
+- dv-hls playback and remote files the TV reads itself: the TV's player gets its own buffer control (start after 4 s,
+  hold up to 20 s), so a 60-100 Mb/s 4K remux plays without stalls (before: about 3 s ahead, 8-12 stalls a minute).
 - Audio track choice, for a TV passing sound to a receiver: within the wanted language DTS / TrueHD set to Off in
   Settings > Audio comes first (a rooted TV with DTS Enabler passes it whole over eARC), then a 5.1 / 7.1 E-AC3 or AC3 (it passes as it is, and can go through dv-hls), then a stereo track (lossless first), then DTS /
   TrueHD (converted to Dolby Digital 5.1), last a 5.1 FLAC / PCM / AAC, which the TV decodes and sends on as stereo.
