@@ -1,8 +1,8 @@
 diff --git a/src/core/castlink.c b/src/core/castlink.c
-index d5c9d09..79d491f 100644
+index d5c9d09..c1e83b4 100644
 --- a/src/core/castlink.c
 +++ b/src/core/castlink.c
-@@ -48,8 +48,15 @@ static void on_play(const CastPlay *p) {
+@@ -48,8 +48,17 @@ static void on_play(const CastPlay *p) {
      urls[i] = p->subs[i].url;
      langs[i] = p->subs[i].lang;
    }
@@ -11,8 +11,10 @@ index d5c9d09..79d491f 100644
 +  /* local patch: the TV picks the source as for a play from its own remote (the add-on's order), when the phone sent
 +     a title it knows; the phone's link plays only when there is no id */
 +  if (*p->id) {
-+    fprintf(stderr, "[cast] the TV picks the source for %s\n", vid);
-+    player_choose_best(type, id, vid);
++    fprintf(stderr, "[cast] the TV picks the source for %s, at %.0f s\n", vid, p->pos);
++    if (p->nsubs > 0) /* (the phone's list replaces the add-ons' one: only when it sent some) */
++      player_next_subs(urls, langs, p->nsubs);
++    player_choose_best_at(type, id, vid, p->pos);
 +    return;
 +  }
 +  player_next_subs(urls, langs, p->nsubs);
@@ -20,7 +22,7 @@ index d5c9d09..79d491f 100644
  }
  static void on_cmd(int cmd, double pos) {
 diff --git a/src/core/mkvsubs.c b/src/core/mkvsubs.c
-index 0250798..71d7452 100644
+index 0250798..1d8074f 100644
 --- a/src/core/mkvsubs.c
 +++ b/src/core/mkvsubs.c
 @@ -2337,7 +2337,7 @@ static void fallback(MkvSession *s, const char *why) {
@@ -37,8 +39,8 @@ index 0250798..71d7452 100644
            have += s->ts[k].n;
          unlock(s);
 -        if (!have || ++s->fails > 6) {
-+        /* local patch: an HTTP refusal before the first cue can be passing (a debrid link asked by the TV and a
-+           dv-hls server at once, as a film starts): a few tries before giving up */
++        /* local patch: an HTTP refusal before the first cue can be passing (a debrid link asked by the TV and by the
++           app at once, as a film starts): a few tries before giving up */
 +        if ((!have && (e == NR_NORANGE || s->fails >= 4)) || ++s->fails > 6) {
            fallback(s, errname(e));
            break;
@@ -181,36 +183,6 @@ index e0d7253..0ae2fcf 100644
  #define UPD_PKG "https://betterstremio.github.io/updates/" SB_APP_ID "/%s.json" /* %s: PKG_KIND without its "_" */
  typedef struct {
    char ver[24], url[512], sha[72];
-diff --git a/src/platform/webos/loadjson.h b/src/platform/webos/loadjson.h
-index cf459a3..4fa9ad9 100644
---- a/src/platform/webos/loadjson.h
-+++ b/src/platform/webos/loadjson.h
-@@ -9,14 +9,22 @@
- 
- /* malloc'd, or NULL when memory is short. startOpt is a ready JSON fragment ("" or ends in a comma). */
- static char *webos_load_json(const char *startOpt, const char *appId, const char *windowId, const char *url) {
--  size_t cap = 6 * strlen(url) + strlen(startOpt) + strlen(appId) + strlen(windowId) + 256; /* \u00XX: 6 for 1 */
-+  size_t cap = 6 * strlen(url) + strlen(startOpt) + strlen(appId) + strlen(windowId) + 352; /* \u00XX: 6 for 1 */
-   char *out = malloc(cap);
-   if (!out)
-     return NULL;
-+  /* local patch: a dv-hls playlist (/dv/<token>/<track>/index.m3u8) of a 4K remux runs at 60-70 Mb/s, and LG's HLS
-+     player left to itself holds about 2 s of it: a segment that comes a little late stops the picture (8-12 stalls
-+     a minute). With the player's own buffer control (seconds: start after 4, refill below 2, hold up to 20) the same
-+     file played 3 minutes without one, and a 27 s pause of the server went unnoticed. */
-+  size_t ul = strlen(url);
-+  int dvhls = strstr(url, "/dv/") && ul > 11 && !strcmp(url + ul - 11, "/index.m3u8");
-+  const char *bc = dvhls ? "\"userBufferCtrl\":true,\"preBufferTime\":4,\"bufferingMinTime\":2,\"bufferingMaxTime\":20"
-+                         : "\"userBufferCtrl\":false";
-   size_t n = (size_t)snprintf(out, cap,
-                               "{\"payload\":{\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\","
--                              "\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"",
--                              startOpt, appId, windowId);
-+                              "\"bufferControl\":{%s},\"windowId\":\"%s\"}},\"uri\":\"",
-+                              startOpt, appId, bc, windowId);
-   for (const unsigned char *p = (const unsigned char *)url; *p; p++) {
-     if (*p == '"' || *p == '\\') {
-       out[n++] = '\\';
 diff --git a/src/screens/detail.c b/src/screens/detail.c
 index 9d2d66e..df9d940 100644
 --- a/src/screens/detail.c
@@ -248,84 +220,18 @@ index 9d2d66e..df9d940 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 288a971..c688640 100644
+index 288a971..cf89b88 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
-@@ -675,6 +675,10 @@ static struct {
-     double target, t0;
-     char err[160];
-   } r81;
-+  struct { /* local patch: Dolby Vision 8 through dv-hls (dvpi_*): on, the server's stream plays; failed, it failed
-+              once for this film (the file itself from then on); num, the file's audio track number it carries */
-+    int on, failed, num, cast; /* cast: a phone sent it (its label is only the title) */
-+  } dvpi;
- } P;
- #if SB_AUDIO_DELAY
- /* the sound earlier or later than the picture, in ms: a soundbar's or Bluetooth headphones' own delay, so it is this
-@@ -2963,6 +2967,46 @@ static void audio_map_same_count(AudioTracks *a) {
-   for (int i = 0; i < a->nFile; i++)
-     a->map[i] = byMatch[i];
- }
-+/* local patch: LG leaves the file's TrueHD / DTS tracks out of its list. When the matching above left a track the TV
-+   plays unmapped, and the list is the file's other tracks in order with the same codecs, map them by position (the
-+   languages and channel counts it reports can differ from the file's, and two alike tracks can sit side by side) */
-+static void audio_map_skip_hidden(AudioTracks *a) {
-+  int need = 0, shown = 0;
-+  for (int i = 0; i < a->nFile; i++)
-+    if (!aud_kind(a->file[i].codec)) {
-+      shown++;
-+      need |= a->map[i] < 0;
-+    }
-+  if (!need)
-+    return;
-+  if (shown != a->nNative) {
-+    static int told;
-+    if (!told++)
-+      for (int j = 0; j < a->nNative; j++)
-+        fprintf(stderr, "[audio] TV track %d: %s %s %d ch (file has %d it plays)\n", j, a->native[j].lang,
-+                a->native[j].codec, a->native[j].channels, shown);
-+    return;
-+  }
-+  int map[AUDIO_MAX];
-+  for (int i = 0, j = 0; i < a->nFile; i++) {
-+    map[i] = -1;
-+    if (aud_kind(a->file[i].codec))
-+      continue;
-+    const char *codec = aud_codec_name(a->file[i].codec);
-+    size_t len = strlen(a->native[j].codec);
-+    if (len && (strncasecmp(codec, a->native[j].codec, len) || (codec[len] && codec[len] != '/'))) {
-+      fprintf(stderr, "[audio] TV track %d (%s) is not the file's %d (%s): no mapping\n", j, a->native[j].codec, i,
-+              a->file[i].codec);
-+      return;
-+    }
-+    map[i] = j++;
-+  }
-+  for (int i = 0; i < a->nFile; i++)
-+    a->map[i] = map[i];
-+  static int said;
-+  if (!said++)
-+    fprintf(stderr, "[audio] the TV's %d tracks mapped by position, without the file's DTS / TrueHD\n", a->nNative);
-+}
- static void audio_read(AudioTracks *a) {
-   a->nFile = mkv_audio_tracks(mkv, a->file, AUDIO_MAX);
-   a->nNative = P.dts.conv ? 0 : video_audio_tracks(a->native, AUDIO_MAX);
-@@ -3001,6 +3045,7 @@ static void audio_read(AudioTracks *a) {
- #if SB_TPK
-       audio_map_languages(a);
- #endif
-+      audio_map_skip_hidden(a);
-       return;
-     }
-     first[j] = i++;
-@@ -3016,6 +3061,7 @@ static void audio_read(AudioTracks *a) {
- #if SB_TPK
-   audio_map_languages(a);
- #endif
-+  audio_map_skip_hidden(a);
- }
- /* the languages to look for among the file's tracks, best first: the wanted one, its Portuguese partner (pob / por),
-    the next one (Force original language: the default), its partner. Fixed for this playback the first time asked, so
-@@ -3023,6 +3069,12 @@ static void audio_read(AudioTracks *a) {
+@@ -2376,6 +2376,7 @@ static char artName[256], artPoster[512], artBg[512],
+     artLogo[512]; /* the next play's title and pictures as handed over (a phone's) */
+ static SubEntry castSubs[16];
+ static int castSubsN = -1; /* the next play's subtitles as a phone sent them (-1: none sent) */
++static double castBestAt; /* local patch: the place a phone cast from, for the next best pick (0: none) */
+ static void load_ext_subs(int n) {
+   if (!P.type[0] || !P.vid[0] || P.isTrailer)
+     return;
+@@ -3023,6 +3024,12 @@ static void audio_read(AudioTracks *a) {
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
      audiolang_for(P.type, P.id, P.langPri, P.langFb);
@@ -338,7 +244,7 @@ index 288a971..c688640 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -3052,12 +3104,26 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
+@@ -3052,12 +3059,26 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
        return 2 * (4 - k) + def;
    return def;
  }
@@ -358,7 +264,7 @@ index 288a971..c688640 100644
 -    int rank = audio_rank(want, nw, a->file[i].lang, a->file[i].name, a->file[i].def);
 +    /* local patch: within a language, the track that reaches the receiver best (TV sound output Pass Through):
 +       DTS / TrueHD set to Off in Settings > Audio first (the TV passes it whole, with DTS Enabler's eARC route);
-+       5.1 / 7.1 E-AC3 or AC3 passes as it is (Atmos and surround kept, and it can go through dv-hls); then a stereo
++       5.1 / 7.1 E-AC3 or AC3 passes as it is (Atmos and surround kept); then a stereo
 +       track, lossless first; then DTS / TrueHD the app converts to Dolby Digital 5.1; last a 5.1 / 7.1 FLAC, PCM,
 +       AAC... the TV decodes itself and sends on as two channels. The file's default flag only breaks a tie */
 +    int rank = 14 * audio_rank(want, nw, a->file[i].lang, a->file[i].name, 0) + a->file[i].def +
@@ -366,42 +272,16 @@ index 288a971..c688640 100644
      if (rank > score) {
        score = rank;
        pick = i;
-@@ -3386,11 +3452,34 @@ static int audio_file_playable(const AudioTracks *a) {
+@@ -3719,7 +3740,7 @@ static void log_play_path(void) {
    }
-   return pick;
- }
-+static int dvpi_track_ok(const MkvAudio *t); /* (local patch, below) */
-+static int dvpi_url(char *out, size_t cap, int num);
-+static int dvpi_alive(int ms);
-+static int dvpiCastNext; /* (local patch) the next play comes from a phone */
- static void audio_file_select(int ord) {
-   AudioTracks a;
-   audio_read(&a);
-   if (ord < 0 || ord >= a.nFile)
-     return;
-+  if (P.dvpi.on) { /* local patch: another track: the server's stream again with that one, from the place reached */
-+    char u[4096];
-+    if (a.file[ord].num == P.dvpi.num)
-+      return;
-+    if (!dvpi_track_ok(&a.file[ord]) || !dvpi_url(u, sizeof u, a.file[ord].num) || !dvpi_alive(800)) {
-+      audio_unavailable();
-+      return;
-+    }
-+    double at = audio_position();
-+    P.dvpi.num = a.file[ord].num;
-+    P.audioFilePick = ord + 1;
-+    video_unload();
-+    audio_reload_at(at);
-+    P.autoAudDone = 1;
-+    fprintf(stderr, "[dvpi] audio track %d (%s) at %.0f s\n", a.file[ord].num, a.file[ord].lang, at);
-+    pl_load_resume(u);
-+    refresh_tray(3);
-+    return;
-+  }
-   /* (chosen in the tray, or by a phone: not by the app. Kept once the choice is taken: a track that cannot be played
-      leaves the one kept before) */
-   const char *lang = a.file[ord].lang, *name = a.file[ord].name;
-@@ -3754,11 +3843,22 @@ static void dts_tick(void) {
+   const char *snd = P.dts.conv == 2
+                         ? (P.dts.copyA ? "copied into the local stream" : "converted to Dolby Digital by Origin")
+-                        : "decoded by the TV itself";
++                        : "the TV's own player, as it is (decoded, or passed on whole to a receiver)";
+   const char *pic = P.dts.conv == 2 ? (P.dts.dv == 7   ? "Dolby Vision 7 rewritten as 8.1 by Origin"
+                                        : P.dts.dv == 5 ? "Dolby Vision 5 by Origin"
+                                                        : "copied by Origin")
+@@ -3754,6 +3775,15 @@ static void dts_tick(void) {
        log_audio_tracks();
      if (listed && tv_cannot_decode_chroma())
        return;
@@ -417,222 +297,83 @@ index 288a971..c688640 100644
    }
    if (P.dts.conv) {
      dts_conv_tick();
+@@ -8023,7 +8053,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
+   if (r && !kids_restricted() && !live_channel())
+     set_status(r->sum);
+   Stream c = *s;
+-  double at = 0;
++  double at = castBestAt; /* (local patch: a phone's place, else 0) */
++  castBestAt = 0;
+   if (partyapp_active()) {
+     PartyMedia media;
+     char key[PARTY_KEY];
+@@ -8263,9 +8294,14 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
      return;
-   }
-+  if (P.dvpi.on)
-+    return; /* (local patch: the server's stream carries the one track chosen) */
-   if (SB_WINDOWED || P.dts.deferUntil || (mkv && !listed && mkv_state(mkv) != MKV_FALLBACK))
-     return;
-   AudioTracks a;
-@@ -7290,6 +7390,162 @@ static int dts_defer_wanted(void) {
-   best_audio_of(label, codec, sizeof codec);
-   return aud_convert_needed(aud_kind(codec));
- }
-+/* ---- local patch: Dolby Vision 8 through dv-hls, a repacking server of the user's (setting "dvPiUrl", e.g.
-+   http://server:8779; empty: off). LG's player shows a Matroska file's Dolby Vision as HDR10 but plays the same
-+   picture as HLS fMP4 as Dolby Vision, the DD+ (Atmos) track passed through. Only an http file whose head says profile
-+   8, HEVC, with the chosen sound one the TV decodes; the server carries that one track (LG's HLS player goes back to
-+   the first after some seeks). The subtitles are still read from the file; any error: the file itself, same place ---- */
-+static const char *dvpi_base(void) {
-+  const char *b = store_get("dvPiUrl", "");
-+  return strncmp(b, "http", 4) ? NULL : b;
-+}
-+#if defined(__linux__) || defined(__APPLE__)
-+#include <errno.h>
-+#include <fcntl.h>
-+#include <netdb.h>
-+#include <poll.h>
-+#include <sys/socket.h>
-+#include <unistd.h>
-+#endif
-+/* the server answers (a TCP connection within ms): a switched-off one would hold the film's start for the TV's own,
-+   much longer, timeout */
-+static int dvpi_alive(int ms) {
-+#if defined(__linux__) || defined(__APPLE__)
-+  const char *b = dvpi_base(), *h;
-+  if (!b)
-+    return 0;
-+  h = strstr(b, "://");
-+  h = h ? h + 3 : b;
-+  char host[128], port[8] = "80";
-+  size_t n = strcspn(h, ":/");
-+  if (!n || n >= sizeof host)
-+    return 0;
-+  memcpy(host, h, n);
-+  host[n] = 0;
-+  if (h[n] == ':') {
-+    size_t m = strcspn(h + n + 1, "/");
-+    if (m && m < sizeof port) {
-+      memcpy(port, h + n + 1, m);
-+      port[m] = 0;
-+    }
-+  }
-+  struct addrinfo hints, *ai = NULL;
-+  memset(&hints, 0, sizeof hints);
-+  hints.ai_family = AF_INET;
-+  hints.ai_socktype = SOCK_STREAM;
-+  hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
-+  if (getaddrinfo(host, port, &hints, &ai)) {
-+    hints.ai_flags = AI_NUMERICSERV; /* (a name, not an address) */
-+    if (getaddrinfo(host, port, &hints, &ai))
-+      return 0;
-+  }
-+  int ok = 0, fd = socket(ai->ai_family, SOCK_STREAM, 0);
-+  if (fd >= 0) {
-+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-+    if (!connect(fd, ai->ai_addr, ai->ai_addrlen))
-+      ok = 1;
-+    else if (errno == EINPROGRESS) {
-+      struct pollfd pf = { fd, POLLOUT, 0 };
-+      int err = 0;
-+      socklen_t len = sizeof err;
-+      ok = poll(&pf, 1, ms) == 1 && !getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) && !err;
-+    }
-+    close(fd);
-+  }
-+  freeaddrinfo(ai);
-+  return ok;
-+#else
-+  (void)ms;
-+  return 1;
-+#endif
-+}
-+static int dvpi_defer_wanted(void) {
-+  if (!SB_WEBOS || P.isTrailer || P.isHls || P.isP2p || strncmp(P.url, "http", 4) || !dvpi_base())
-+    return 0;
-+  const TvCaps *c = best_caps();
-+  if (!c || !c->dv)
-+    return 0;
-+  if (P.dvpi.cast)
-+    return 1; /* a phone's play carries the film's title, not the release's: read the head of every one */
-+  /* the stream's description too (AIOStreams puts "DV | HDR10" there, not in the name), and any 4K file: some remuxes
-+     carry Dolby Vision 8 and say only HDR10. The wait ends as soon as the file's head is read (about a second) */
-+  char l[1700];
-+  snprintf(l, sizeof l, "%s %s %s", P.sname, P.st.filename, P.st.title);
-+  for (char *q = l; *q; q++)
-+    *q = (char)tolower((unsigned char)*q);
-+  return has_word(l, "dv") || has_word(l, "dovi") || has_word(l, "dolbyvision") || strstr(l, "dolby vision") ||
-+         strstr(l, "dolby.vision") || has_word(l, "2160p") || has_word(l, "4k") || has_word(l, "uhd");
-+}
-+static int dvpi_url(char *out, size_t cap, int num) {
-+  static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-+  const char *base = dvpi_base();
-+  if (!base)
-+    return 0;
-+  size_t bl = strlen(base);
-+  while (bl && base[bl - 1] == '/')
-+    bl--;
-+  int w = snprintf(out, cap, "%.*s/dv/", (int)bl, base);
-+  if (w < 0 || (size_t)w >= cap)
-+    return 0;
-+  size_t k = (size_t)w, n = strlen(P.url);
-+  const unsigned char *u = (const unsigned char *)P.url;
-+  for (size_t i = 0; i < n; i += 3) {
-+    unsigned v = (unsigned)u[i] << 16 | (i + 1 < n ? (unsigned)u[i + 1] << 8 : 0) | (i + 2 < n ? u[i + 2] : 0);
-+    int chars = i + 2 < n ? 4 : i + 1 < n ? 3 : 2;
-+    for (int j = 0; j < chars; j++) {
-+      if (k + 1 >= cap)
-+        return 0;
-+      out[k++] = b64[(v >> (18 - 6 * j)) & 63];
-+    }
-+  }
-+  w = snprintf(out + k, cap - k, "/%d/index.m3u8", num);
-+  return w > 0 && (size_t)w < cap - k;
-+}
-+static int dvpi_track_ok(const MkvAudio *t) {
-+  return !aud_kind(t->codec) && (strcasestr(t->codec, "AC3") || strcasestr(t->codec, "AAC"));
-+}
-+static int dvpi_try(const AudioTracks *a, int ord, const char *why) {
-+  int el = 0;
-+  char vc[32] = "", u[4096];
-+  if (P.dvpi.failed || !dvpi_base() || !mkv || ord < 0 || ord >= a->nFile || mkv_dovi(mkv, &el) != 8 ||
-+      !mkv_video_codec(mkv, vc, sizeof vc) || !strstr(vc, "HEVC") || !dvpi_track_ok(&a->file[ord]) ||
-+      !dvpi_url(u, sizeof u, a->file[ord].num))
-+    return 0;
-+  double t0 = now_();
-+  if (!dvpi_alive(800)) {
-+    P.dvpi.failed = 1;
-+    fprintf(stderr, "[dvpi] dv-hls doesn't answer (%.1f s): the file itself\n", now_() - t0);
-+    return 0;
-+  }
-+  P.dvpi.on = 1;
-+  P.dvpi.num = a->file[ord].num;
-+  P.autoAudDone = 1;
-+  P.audioFilePick = ord + 1;
-+  fprintf(stderr, "[dvpi] Dolby Vision 8 through dv-hls: audio track %d (%s %s), %s\n", a->file[ord].num,
-+          a->file[ord].lang, a->file[ord].codec, why);
-+  pl_load_resume(u);
-+  return 1;
-+}
-+/* the server's stream failed: the file itself from the place reached (0: not on the server's stream) */
-+static int dvpi_fallback(void) {
-+  if (!P.dvpi.on)
-+    return 0;
-+  P.dvpi.on = 0;
-+  P.dvpi.failed = 1;
-+  P.audioFilePick = 0;
-+  P.autoAudDone = 0;
-+  double at = P.loadAt > 0 ? P.loadAt : P.lastPos;
-+  P.loadAt = 0;
-+  if (at > 0) {
-+    P.startAt = at;
-+    P.didResume = 0;
-+    P.live = 0;
-+    P.liveT0 = 0;
-+  }
-+  fprintf(stderr, "[dvpi] the stream failed (%s): the file itself at %.0f s\n", video_error(), at);
-+  pl_load(P.url);
-+  return 1;
-+}
- static void dts_defer_tick(void) {
-   int listed = mkv_listed(mkv);
-   if (!listed && mkv_state(mkv) != MKV_FALLBACK && now_() < P.dts.deferUntil)
-@@ -7307,6 +7563,8 @@ static void dts_defer_tick(void) {
-     }
-     if (kind != 1 && dv7_convert(&a, ord, "before loading the file"))
-       return;
-+    if (dvpi_try(&a, ord, "before loading the file"))
-+      return;
-   }
-   pl_load_resume(P.url);
- }
-@@ -7586,7 +7844,7 @@ static void start_video(void) {
-             swp);
-   }
-   best_caps_probe(NULL, NULL); /* (once: kept) */
--  if (dts_defer_wanted() || dv7_defer_wanted())
-+  if (dts_defer_wanted() || dv7_defer_wanted() || dvpi_defer_wanted())
-     P.dts.deferUntil = now_() + 4;
-   else
-     pl_load_resume(P.url);
-@@ -7816,6 +8074,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
-   int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
-   sync_stop(0);
-   memset(&P, 0, sizeof P);
-+  P.dvpi.cast = dvpiCastNext; /* (local patch) */
-+  dvpiCastNext = 0;
-   P.rateI = keepRate;
-   ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
-   sub_reset();
-@@ -8370,6 +8630,7 @@ void player_play_at(const Stream *s, const char *type, const char *id, const cha
-   if (kids_active() || !iptv_allowed(id) || !iptv_allowed(vid))
-     return;
-   autoPick = autoFromStart = 0; /* (a phone casting picked it) */
-+  dvpiCastNext = 1;             /* (local patch: no release name to go by: the file's head decides) */
+   if (sb_live_play(type, id, vid))
+     best_pass_clear(); /* a channel picked again is tried again, with Channel + / - too: it often has one source */
++  castBestAt = 0;
    open_title(type, id, 0);
-   castOpen = 1;
-   play_stream(s, vid, pos > 0 ? pos : 0);
-@@ -9592,7 +9853,9 @@ void player_tick(float dt) {
+   choose_prepared(vid, 0);
+ }
++void player_choose_best_at(const char *type, const char *id, const char *vid, double pos) { /* (local patch) */
++  player_choose_best(type, id, vid);
++  castBestAt = pos > 0 ? pos : 0;
++}
+ /* Kids mode's way in: the title as the service that rated it names it (kids_playable has the rest) */
+ void player_choose_restricted(const char *type, const char *id, const char *vid, const char *title) {
+   snprintf(kidsTitle, sizeof kidsTitle, "%s", title ? title : "");
+@@ -8836,10 +8872,6 @@ static void info_update(void) {
+     snprintf(chs, sizeof chs, "%s", sp + 1);
+     *sp = 0;
    }
- #endif
-   if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
--    if (P.alt[0] && !P.altTried) {
-+    if (vs == VID_ERROR && dvpi_fallback()) {
-+      P.r81.release = 0;
-+    } else if (P.alt[0] && !P.altTried) {
-       P.altTried = 1;
-       P.r81.release = 0;
-       fprintf(stderr, "[player] error, the fallback URL\n");
+-  char fmt[96];
+-  snprintf(fmt, sizeof fmt, "%s%s%s%s", !strncmp(hdr, "DV", 2) ? "Dolby Vision" : hdr,
+-           !strncmp(hdr, "DV", 2) ? hdr + 2 : "", hdr[0] && codec[0] ? " · " : "",
+-           codec); /* the page's "  ·  " collapses to one space each side */
+   char aud[96] = "";
+   {
+     AudioTracks tracks;
+@@ -8849,6 +8881,16 @@ static void info_update(void) {
+       const MkvAudio *track = &tracks.file[id - FILE_AUDIO_ID];
+       const char *ln = lang_name(track->lang);
+       snprintf(aud, sizeof aud, "%s", *ln ? ln : track->lang);
++      /* local patch: the sound's format and channels from the track that plays, not from the release's name (which
++         says the best track it carries: "TrueHD 7.1" over the AC3 that plays) */
++      char tf[48];
++      aud_format(track->codec, track->channels, tf, sizeof tf);
++      char *ts = strrchr(tf, ' ');
++      snprintf(chs, sizeof chs, "%s", ts && ts[1] >= '0' && ts[1] <= '9' ? ts + 1 : "");
++      if (ts && chs[0])
++        *ts = 0;
++      int eac3 = !strcmp(tf, "EAC3"), atmos = strcasestr(au, "Atmos") && (eac3 || !strcmp(tf, "TrueHD"));
++      snprintf(codec, sizeof codec, "%s%s", eac3 ? "DD+" : !strcmp(tf, "AC3") ? "DD" : tf, atmos ? " Atmos" : "");
+     } else if (!tracks.nFile) {
+       for (int i = 0; i < tracks.nNative; i++)
+         if (tracks.native[i].idx == id) {
+@@ -8861,6 +8903,10 @@ static void info_update(void) {
+     size_t l = strlen(aud);
+     snprintf(aud + l, sizeof aud - l, "%s%s", l ? " " : "", chs);
+   }
++  char fmt[96];
++  snprintf(fmt, sizeof fmt, "%s%s%s%s", !strncmp(hdr, "DV", 2) ? "Dolby Vision" : hdr,
++           !strncmp(hdr, "DV", 2) ? hdr + 2 : "", hdr[0] && codec[0] ? " · " : "",
++           codec); /* the page's "  ·  " collapses to one space each side */
+   char sub[140] = "";
+   if (!strncmp(P.curSub, "emb:", 4)) {
+     int nn = atoi(P.curSub + 4);
+diff --git a/src/screens/player.h b/src/screens/player.h
+index 64311af..62c0652 100644
+--- a/src/screens/player.h
++++ b/src/screens/player.h
+@@ -27,6 +27,8 @@ int player_waiting(void);
+ int player_is(const char *id); /* that title's film is open (not on its way out) */
+ /* "Play the best stream automatically": the title art and the wait line at once, Back cancels, the pick plays */
+ void player_choose_best(const char *type, const char *id, const char *vid);
++/* local patch: the same, from a place in seconds (a phone casting: where it was; 0: as player_choose_best) */
++void player_choose_best_at(const char *type, const char *id, const char *vid, double pos);
+ void player_choose_restricted(const char *type, const char *id, const char *vid, const char *title); /* Kids mode */
+ void player_shuffle_episodes(const char *type, const char *id, const cJSON *videos);
+ int player_open(void);
 diff --git a/src/screens/revpanel.c b/src/screens/revpanel.c
 index 82ec301..dcbb9fb 100644
 --- a/src/screens/revpanel.c
@@ -680,36 +421,3 @@ index f45dd25..8a8c407 100644
      if (c->backdrop[0])
        snprintf(it->background, sizeof it->background, "https://image.tmdb.org/t/p/w1280%s", c->backdrop);
      else
-diff --git a/tests/webos-load/load_test.c b/tests/webos-load/load_test.c
-index bf69401..adbe2f4 100644
---- a/tests/webos-load/load_test.c
-+++ b/tests/webos-load/load_test.c
-@@ -40,7 +40,28 @@ static void round_trip(const char *start, const char *url) {
-   free(out);
- }
- 
-+/* local patch: the player's own buffer control only for a dv-hls playlist */
-+static void buffer_control(const char *url, int want) {
-+  char *out = webos_load_json("", "io.test.app", "window_id_dummy", url);
-+  cJSON *j = out ? cJSON_Parse(out) : NULL;
-+  const cJSON *o = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(j, "payload"), "option");
-+  const cJSON *b = cJSON_GetObjectItemCaseSensitive(o, "bufferControl");
-+  const cJSON *u = cJSON_GetObjectItemCaseSensitive(b, "userBufferCtrl");
-+  CHECK(cJSON_IsBool(u) && cJSON_IsTrue(u) == want, "userBufferCtrl for %s: %s", url, out ? out : "(none)");
-+  if (want) {
-+    const cJSON *mx = cJSON_GetObjectItemCaseSensitive(b, "bufferingMaxTime");
-+    CHECK(cJSON_IsNumber(mx) && mx->valueint == 20, "bufferingMaxTime for %s: %s", url, out);
-+  }
-+  cJSON_Delete(j);
-+  free(out);
-+}
-+
- int main(void) {
-+  buffer_control("http://pi.lan:8779/dv/eJzLKCkp/abc/6/index.m3u8", 1);
-+  buffer_control("http://pi.lan:8779/dv/eJzLKCkp/abc/auto/index.m3u8", 1);
-+  buffer_control("http://127.0.0.1:11470/hlsv2/abc/master.m3u8", 0);
-+  buffer_control("https://host.example/dv/film.mkv", 0);
-+  buffer_control("https://host.example/index.m3u8", 0);
-   round_trip("", "http://127.0.0.1:11470/hlsv2/abc/master.m3u8");
-   round_trip("\"transmission\":{\"playTime\":{\"start\":65000}},", "https://host.example/a%20b.mkv?x=1&y=2");
-   round_trip("", "http://h/Movie \"Title\".mkv");
