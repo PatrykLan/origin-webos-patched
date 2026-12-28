@@ -5,7 +5,7 @@
 
 What the patch changes:
 - TMDB posters at `w500` in the recommendations and "more like this" rows (upstream keeps `w342` there).
-- Old TheTVDB episode pictures (400x225) are swapped for TMDB's (`w780`, via metahub), with the TVDB picture kept as a fallback. An anime opened by a `kitsu:` / `mal:` id (a season of its own) uses the video's `imdbSeason` / `imdbEpisode`, and keeps the addon's picture without them.
+- Old TheTVDB episode pictures (400x225) are swapped for TMDB's (`w780`, via metahub), with the TVDB picture kept as a fallback. An anime opened by a `kitsu:` / `mal:` / `anilist:` / `anidb:` id (a season of its own) uses the video's `imdbSeason` / `imdbEpisode`, and keeps the addon's picture without them.
 - The app's own update check looks at this repository's builds instead of the official ones, so "Update" in the app
   installs the next patched build.
 - "Force original language" for anime opened by `kitsu:` / `mal:` ids whose details give no IMDb id: Japanese first.

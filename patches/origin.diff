@@ -346,10 +346,10 @@ index ce89bb6..e7127b4 100644
  #define RESULT_AGE (12 * 3600)
  #define INFLIGHT \
 diff --git a/src/core/stremio.c b/src/core/stremio.c
-index 86046f7..a0a893f 100644
+index 86046f7..070df33 100644
 --- a/src/core/stremio.c
 +++ b/src/core/stremio.c
-@@ -1865,6 +1865,39 @@ int sb_video_search_available(void) {
+@@ -1865,6 +1865,40 @@ int sb_video_search_available(void) {
    return available;
  }
  
@@ -366,12 +366,13 @@ index 86046f7..a0a893f 100644
 +  if (vid && !strncmp(vid, "tt", 2) && sscanf(vid, "%31[^:]:%d:%d", tt, &se, &ep) == 3) {
 +  } else if (imdb && !strncmp(imdb, "tt", 2) && strlen(imdb) < sizeof tt) {
 +    snprintf(tt, sizeof tt, "%s", imdb);
-+    /* a kitsu:/mal: title is one season of the IMDb series and its episodes say season 1: only the imdb numbers
++    /* a kitsu:/mal:/anilist:/anidb: title is one season of the IMDb series and its episodes say season 1: only the imdb numbers
 +       fit there; without them the addon's picture stays (upstream review, origin#900) */
 +    if (imdbSe >= 0 && imdbEp > 0) {
 +      se = imdbSe;
 +      ep = imdbEp;
-+    } else if (vid && (!strncmp(vid, "kitsu:", 6) || !strncmp(vid, "mal:", 4)))
++    } else if (vid && (!strncmp(vid, "kitsu:", 6) || !strncmp(vid, "mal:", 4) || !strncmp(vid, "anilist:", 8) ||
++                       !strncmp(vid, "anidb:", 6)))
 +      return 0;
 +    else {
 +      se = season;
