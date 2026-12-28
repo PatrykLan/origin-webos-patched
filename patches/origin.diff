@@ -182,10 +182,10 @@ index e0d7253..0ae2fcf 100644
  typedef struct {
    char ver[24], url[512], sha[72];
 diff --git a/src/platform/webos/loadjson.h b/src/platform/webos/loadjson.h
-index cf459a3..f0af0fa 100644
+index cf459a3..4fa9ad9 100644
 --- a/src/platform/webos/loadjson.h
 +++ b/src/platform/webos/loadjson.h
-@@ -9,14 +9,27 @@
+@@ -9,14 +9,22 @@
  
  /* malloc'd, or NULL when memory is short. startOpt is a ready JSON fragment ("" or ends in a comma). */
  static char *webos_load_json(const char *startOpt, const char *appId, const char *windowId, const char *url) {
@@ -197,16 +197,11 @@ index cf459a3..f0af0fa 100644
 +  /* local patch: a dv-hls playlist (/dv/<token>/<track>/index.m3u8) of a 4K remux runs at 60-70 Mb/s, and LG's HLS
 +     player left to itself holds about 2 s of it: a segment that comes a little late stops the picture (8-12 stalls
 +     a minute). With the player's own buffer control (seconds: start after 4, refill below 2, hold up to 20) the same
-+     file played 3 minutes without one, and a 27 s pause of the server went unnoticed.
-+     The same for a file the TV reads from a remote link itself (a Blu-ray remux of 55-100 Mb/s from a debrid CDN):
-+     left to itself the player held about 3 s ahead, so a CDN answer a second or two late stopped the picture */
++     file played 3 minutes without one, and a 27 s pause of the server went unnoticed. */
 +  size_t ul = strlen(url);
 +  int dvhls = strstr(url, "/dv/") && ul > 11 && !strcmp(url + ul - 11, "/index.m3u8");
-+  int remote = !strncmp(url, "http", 4) && !strstr(url, "://127.0.0.1") && !strstr(url, "://localhost") &&
-+               !strstr(url, ".m3u8");
-+  const char *bc = dvhls || remote
-+                       ? "\"userBufferCtrl\":true,\"preBufferTime\":4,\"bufferingMinTime\":2,\"bufferingMaxTime\":20"
-+                       : "\"userBufferCtrl\":false";
++  const char *bc = dvhls ? "\"userBufferCtrl\":true,\"preBufferTime\":4,\"bufferingMinTime\":2,\"bufferingMaxTime\":20"
++                         : "\"userBufferCtrl\":false";
    size_t n = (size_t)snprintf(out, cap,
                                "{\"payload\":{\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\","
 -                              "\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"",
@@ -686,10 +681,10 @@ index f45dd25..8a8c407 100644
        snprintf(it->background, sizeof it->background, "https://image.tmdb.org/t/p/w1280%s", c->backdrop);
      else
 diff --git a/tests/webos-load/load_test.c b/tests/webos-load/load_test.c
-index bf69401..480c3ea 100644
+index bf69401..adbe2f4 100644
 --- a/tests/webos-load/load_test.c
 +++ b/tests/webos-load/load_test.c
-@@ -40,7 +40,29 @@ static void round_trip(const char *start, const char *url) {
+@@ -40,7 +40,28 @@ static void round_trip(const char *start, const char *url) {
    free(out);
  }
  
@@ -713,8 +708,7 @@ index bf69401..480c3ea 100644
 +  buffer_control("http://pi.lan:8779/dv/eJzLKCkp/abc/6/index.m3u8", 1);
 +  buffer_control("http://pi.lan:8779/dv/eJzLKCkp/abc/auto/index.m3u8", 1);
 +  buffer_control("http://127.0.0.1:11470/hlsv2/abc/master.m3u8", 0);
-+  buffer_control("https://host.example/dv/film.mkv", 1); /* a remote file the TV reads itself */
-+  buffer_control("http://127.0.0.1:11470/abc/0", 0);  /* the app's own local address: as before */
++  buffer_control("https://host.example/dv/film.mkv", 0);
 +  buffer_control("https://host.example/index.m3u8", 0);
    round_trip("", "http://127.0.0.1:11470/hlsv2/abc/master.m3u8");
    round_trip("\"transmission\":{\"playTime\":{\"start\":65000}},", "https://host.example/a%20b.mkv?x=1&y=2");
