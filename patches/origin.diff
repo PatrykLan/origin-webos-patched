@@ -22,10 +22,230 @@ index d5c9d09..c1e83b4 100644
  }
  static void on_cmd(int cmd, double pos) {
 diff --git a/src/core/mkvsubs.c b/src/core/mkvsubs.c
-index 0250798..1d8074f 100644
+index 0250798..034e51f 100644
 --- a/src/core/mkvsubs.c
 +++ b/src/core/mkvsubs.c
-@@ -2337,7 +2337,7 @@ static void fallback(MkvSession *s, const char *why) {
+@@ -219,6 +219,7 @@ typedef struct {
+   char codec[32], lang[16], bcp[24], name[128];
+   int def, forced, sdh, encrypted, channels;
+   int dvProfile, dvEl; /* Dolby Vision (its BlockAdditionMapping): the profile (0 none), an enhancement layer */
++  int atmos;           /* local patch: from the first frames: 0 not known, 1 no Atmos, 2 Atmos */
+   unsigned char *priv;
+   long privLen;
+   int compAlgo;
+@@ -318,6 +319,7 @@ struct MkvSession {
+   int urgentRead; /* the read under way is for the playhead's lines (the session's thread only) */
+   int fails;
+   int haveFirst, firstDone;
++  int atmosRead; /* local patch: the audio tracks' first frames were read for Atmos */
+   int firstSt; /* the file's first read (the latest try until one answers 2xx): its HTTP status (0 no answer) */
+   long long firstTotal;
+   int hdrLen[13], hdrLenBest;
+@@ -2041,6 +2043,203 @@ static int find_cluster_in(cu8 *b,
+   }
+   return -1;
+ }
++/* ---- local patch: Atmos in a TrueHD or E-AC-3 track, from its first frames, by FFmpeg's tests: a TrueHD major sync with
++   4 substreams and the 16-channel presentation bit (mlpdec.c), E-AC-3's flag_ec3_extension_type_a in its addbsi
++   (ac3_parser.c). LG's player knows it only for the E-AC-3 it decodes itself, and the tracks' names often leave it out.
++   One read of the file's first Cluster(s); the session's thread, once ---- */
++#define ATMOS_READ (3 * 1024 * 1024)
++typedef struct {
++  cu8 *p;
++  long n, pos; /* pos in bits */
++} Bits;
++static unsigned bits_get(Bits *b, int k) {
++  unsigned v = 0;
++  while (k-- > 0) {
++    long by = b->pos >> 3;
++    v = v << 1 | (by < b->n ? (unsigned)(b->p[by] >> (7 - (b->pos & 7))) & 1 : 0);
++    b->pos++;
++  }
++  return v;
++}
++/* one E-AC-3 syncframe at p (0x0B77): 1 its addbsi says Atmos, 0 not */
++static int eac3_frame_atmos(cu8 *p, long n) {
++  Bits b = { p, n, 16 };
++  static const int nblk[4] = { 1, 2, 3, 6 };
++  int ft = (int)bits_get(&b, 2), sub = (int)bits_get(&b, 3);
++  bits_get(&b, 11);
++  int sr = (int)bits_get(&b, 2), nb = 6;
++  if (sr == 3)
++    bits_get(&b, 2);
++  else
++    nb = nblk[bits_get(&b, 2)];
++  int acmod = (int)bits_get(&b, 3), lfe = (int)bits_get(&b, 1), ch = acmod ? 1 : 2;
++  bits_get(&b, 5); /* bsid */
++  if (ft == 3 || sub)
++    return 0;
++  for (int i = 0; i < ch; i++) {
++    bits_get(&b, 5);
++    if (bits_get(&b, 1))
++      bits_get(&b, 8);
++  }
++  if (ft == 1 && bits_get(&b, 1))
++    bits_get(&b, 16);
++  if (bits_get(&b, 1)) { /* mixing metadata */
++    if (acmod > 2) {
++      bits_get(&b, 2);
++      if (acmod & 1)
++        bits_get(&b, 6);
++      if (acmod & 4)
++        bits_get(&b, 6);
++    }
++    if (lfe && bits_get(&b, 1))
++      bits_get(&b, 5);
++    if (ft == 0) {
++      for (int i = 0; i < ch; i++)
++        if (bits_get(&b, 1))
++          bits_get(&b, 6);
++      if (bits_get(&b, 1))
++        bits_get(&b, 6);
++      switch (bits_get(&b, 2)) {
++      case 1: bits_get(&b, 5); break;
++      case 2: bits_get(&b, 12); break;
++      case 3: b.pos += ((long)bits_get(&b, 5) + 2) << 3; break;
++      }
++      if (acmod < 2)
++        for (int i = 0; i < ch; i++)
++          if (bits_get(&b, 1))
++            bits_get(&b, 14);
++      if (bits_get(&b, 1))
++        for (int i = 0; i < nb; i++)
++          if (nb == 1 || bits_get(&b, 1))
++            bits_get(&b, 5);
++    }
++  }
++  if (bits_get(&b, 1)) { /* informational metadata */
++    bits_get(&b, 5);
++    if (acmod == 2)
++      bits_get(&b, 4);
++    if (acmod >= 6)
++      bits_get(&b, 2);
++    for (int i = 0; i < ch; i++)
++      if (bits_get(&b, 1))
++        bits_get(&b, 8);
++    if (sr != 3)
++      bits_get(&b, 1);
++  }
++  if (ft == 0 && nb != 6)
++    bits_get(&b, 1);
++  if (ft == 2 && (nb == 6 || bits_get(&b, 1)))
++    bits_get(&b, 6);
++  if (!bits_get(&b, 1) || (b.pos >> 3) + 1 >= n)
++    return 0; /* no addbsi */
++  bits_get(&b, 6);
++  bits_get(&b, 7);
++  return (int)bits_get(&b, 1);
++}
++/* a Block's frames (lace headers included): 1 Atmos, 0 not, -1 no frame found */
++static int frames_atmos(int thd, cu8 *p, long n) {
++  int seen = -1;
++  for (long i = 0; i + 18 <= n; i++) {
++    if (thd) {
++      if (p[i] == 0xF8 && p[i + 1] == 0x72 && p[i + 2] == 0x6F && p[i + 3] == 0xBA)
++        return (p[i + 16] >> 4) == 4 && (p[i + 17] >> 7) == 1;
++      continue;
++    }
++    if (p[i] != 0x0B || p[i + 1] != 0x77)
++      continue;
++    int bsid = (p[i + 5] >> 3) & 0x1F;
++    long fs = ((long)((p[i + 2] & 7) << 8 | p[i + 3]) + 1) * 2;
++    if (bsid <= 10 || bsid > 16 || fs < 7 || i + fs > n || (i + fs + 2 <= n && (p[i + fs] != 0x0B || p[i + fs + 1] != 0x77)))
++      continue; /* an AC-3 core, or not a frame: the next one must follow it */
++    if (eac3_frame_atmos(p + i, fs))
++      return 1;
++    seen = 0;
++    i += fs - 1;
++  }
++  return seen;
++}
++typedef struct {
++  MkvSession *s;
++  cu8 *b;
++  long n;
++  int left;
++} AtmosCtx;
++static void atmos_block(AtmosCtx *c, long d, long end) {
++  long long tn;
++  int tl = read_size(c->b, end, d, &tn);
++  if (!tl || d + tl + 3 >= end)
++    return;
++  for (int k = 0; k < c->s->info.ntr; k++) {
++    Track *t = &c->s->info.tr[k];
++    if (t->num != tn)
++      continue;
++    int thd = !strcmp(t->codec, "A_TRUEHD");
++    if (t->type == 2 && !t->atmos && (thd || !strcmp(t->codec, "A_EAC3"))) {
++      int r = frames_atmos(thd, c->b + d + tl + 3, end - (d + tl + 3));
++      if (r >= 0) {
++        t->atmos = r ? 2 : 1;
++        c->left--;
++      }
++    }
++    break;
++  }
++}
++static int atmos_group_cb(void *c_, unsigned id, long d, long long sz, long at) {
++  AtmosCtx *c = c_;
++  (void)at;
++  if (id == ID_BLOCK)
++    atmos_block(c, d, sz < 0 ? c->n : d + (long)sz);
++  return 0;
++}
++static int atmos_cluster_cb(void *c_, unsigned id, long d, long long sz, long at) {
++  AtmosCtx *c = c_;
++  (void)at;
++  long end = sz < 0 ? c->n : d + (long)sz;
++  if (id == ID_SIMPLEBLOCK)
++    atmos_block(c, d, end);
++  else if (id == ID_BLOCKGROUP)
++    each(c->b, c->n, d, end, atmos_group_cb, c);
++  return c->left <= 0;
++}
++static int atmos_top_cb(void *c_, unsigned id, long d, long long sz, long at) {
++  AtmosCtx *c = c_;
++  (void)at;
++  if (id == ID_CLUSTER)
++    each(c->b, c->n, d, sz < 0 ? c->n : d + (long)sz, atmos_cluster_cb, c);
++  return c->left <= 0;
++}
++static void probe_atmos(MkvSession *s) {
++  int left = 0;
++  lock(s);
++  for (int k = 0; k < s->info.ntr; k++) {
++    const Track *t = &s->info.tr[k];
++    left += t->type == 2 && (!strcmp(t->codec, "A_TRUEHD") || !strcmp(t->codec, "A_EAC3"));
++  }
++  long long start = s->info.firstCluster >= 0 ? s->info.firstCluster : 0;
++  unlock(s);
++  if (!left || s->p2p || s->dead)
++    return;
++  unsigned char *buf;
++  long got;
++  if (range_full(s, start, ATMOS_READ, &buf, &got, NULL) != NR_OK || !buf)
++    return;
++  int o = find_cluster_in(buf, got);
++  AtmosCtx c = { s, buf, got, left };
++  lock(s);
++  if (o >= 0)
++    each(buf, got, o, got, atmos_top_cb, &c);
++  s->atmosRead++;
++  char res[256] = "";
++  for (int k = 0, n = 0; k < s->info.ntr; k++) {
++    const Track *t = &s->info.tr[k];
++    if (t->type == 2 && (!strcmp(t->codec, "A_TRUEHD") || !strcmp(t->codec, "A_EAC3")) && n < (int)sizeof res - 40)
++      n += snprintf(res + n, sizeof res - n, "%s#%d %s %s", n ? ", " : "", t->num, t->codec + 2,
++                    t->atmos == 2 ? "Atmos" : t->atmos == 1 ? "no Atmos" : "not seen");
++  }
++  unlock(s);
++  free(buf);
++  fprintf(stderr, "[mkv] Atmos from the first frames (%ld KB): %s\n", got / 1024, res);
++}
+ static int scanned_has(MkvSession *s, long long cl) {
+   for (int i = 0; i < s->nscanned; i++)
+     if (s->scanned[i].cl == cl)
+@@ -2337,7 +2536,7 @@ static void fallback(MkvSession *s, const char *why) {
    s->state = MKV_FALLBACK;
    snprintf(s->err, sizeof s->err, "%s", why);
    unlock(s);
@@ -34,7 +254,15 @@ index 0250798..1d8074f 100644
  }
  static int probe(MkvSession *s) {
    unsigned char *b;
-@@ -2798,10 +2798,15 @@ static void *session_main(void *arg) {
+@@ -2682,6 +2881,7 @@ static void *session_main(void *arg) {
+   }
+   s->listed = 1; /* the tracks can be listed and chosen now: their lines follow once the index is read */
+   unlock(s);
++  probe_atmos(s); /* (local patch) */
+   if (!any) {
+     read_chapters(s);
+     classify_index(s);
+@@ -2798,10 +2998,15 @@ static void *session_main(void *arg) {
          for (int k = 0; k < s->nts; k++)
            have += s->ts[k].n;
          unlock(s);
@@ -51,7 +279,7 @@ index 0250798..1d8074f 100644
        }
        lock(s);
        if (e) {
-@@ -2847,7 +2852,7 @@ static void *session_main(void *arg) {
+@@ -2847,7 +3052,7 @@ static void *session_main(void *arg) {
          int have = 0;
          for (int k = 0; k < s->nts; k++)
            have += s->ts[k].n;
@@ -60,7 +288,30 @@ index 0250798..1d8074f 100644
            unlock(s);
            fallback(s, errname(e));
            break;
-@@ -3040,6 +3045,29 @@ int mkv_dovi(MkvSession *s, int *el) {
+@@ -2998,6 +3203,14 @@ void mkv_set_pos(MkvSession *s, double t, double buffered) {
+   unlock(s);
+ }
+ /* the audio tracks in the file's order, from the head already read for the subtitles (no read of their own) */
++int mkv_atmos_read(MkvSession *s) { /* (local patch) */
++  if (!s)
++    return 0;
++  lock(s);
++  int r = s->atmosRead;
++  unlock(s);
++  return r;
++}
+ int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
+   if (!s)
+     return 0;
+@@ -3017,6 +3230,7 @@ int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
+       snprintf(o->codec, sizeof o->codec, "%s", t->codec);
+       o->channels = t->channels ? t->channels : 2;
+       o->def = t->def;
++      o->atmos = t->atmos == 2 ? 1 : t->atmos == 1 ? 0 : -1; /* (local patch) */
+       n++;
+     }
+   unlock(s);
+@@ -3040,6 +3254,29 @@ int mkv_dovi(MkvSession *s, int *el) {
    unlock(s);
    return p;
  }
@@ -91,10 +342,25 @@ index 0250798..1d8074f 100644
    if (!s || cap <= 0)
      return 0;
 diff --git a/src/core/mkvsubs.h b/src/core/mkvsubs.h
-index daaf3da..45a3fc2 100644
+index daaf3da..6582860 100644
 --- a/src/core/mkvsubs.h
 +++ b/src/core/mkvsubs.h
-@@ -45,6 +45,7 @@ int mkv_tracks(MkvSession *s, MkvTrack *out, int max);
+@@ -31,6 +31,7 @@ typedef struct {
+   int n, num;
+   char lang[16], name[128], codec[32];
+   int channels, def;
++  int atmos; /* local patch: 1 the track's first frames carry Atmos, 0 they don't, -1 not known (not read, or no frame) */
+ } MkvAudio; /* n = order among the file's audio tracks, num its track number */
+ 
+ MkvSession *mkv_open(const char *url, double startPos, int p2p);
+@@ -40,11 +41,14 @@ const char *mkv_error(MkvSession *s);
+ /* 1 once the file's first read has answered: *size the file's size from it (-1 unknown) and *status its HTTP status (0
+    no answer): the player takes the size label and the reason for a failure from it, with no request of its own */
+ int mkv_first_read(MkvSession *s, long long *size, int *status);
++/* local patch: how many times the audio tracks' Atmos was read (0 not yet): MkvAudio.atmos changes with it */
++int mkv_atmos_read(MkvSession *s);
+ int mkv_listed(MkvSession *s); /* 1 once the file's tracks are read (they can be listed and chosen) */
+ int mkv_tracks(MkvSession *s, MkvTrack *out, int max);
  int mkv_audio_tracks(MkvSession *s, MkvAudio *out,
                       int max); /* once listed: codec (A_DTS, A_AC3...), language, channels */
  int mkv_video_codec(MkvSession *s, char *out, int cap);
@@ -220,7 +486,7 @@ index 9d2d66e..df9d940 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 288a971..cf89b88 100644
+index 288a971..73d95d7 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
 @@ -2376,6 +2376,7 @@ static char artName[256], artPoster[512], artBg[512],
@@ -231,7 +497,95 @@ index 288a971..cf89b88 100644
  static void load_ext_subs(int n) {
    if (!P.type[0] || !P.vid[0] || P.isTrailer)
      return;
-@@ -3023,6 +3024,12 @@ static void audio_read(AudioTracks *a) {
+@@ -2880,7 +2881,8 @@ static void set_audio(int i, int fileOrd) {
+ static int aud_kind(const char *codec) { /* the platform's "dts" and Matroska's "A_DTS" */
+   char c[32];
+   lower(codec, c, sizeof c);
+-  return strstr(c, "dts") ? 1 : (strstr(c, "truehd") || strstr(c, "mlp")) ? 2 : 0;
++  return strstr(c, "dts") ? 1 : (strstr(c, "truehd") || strstr(c, "true-hd") || strstr(c, "mlp")) ? 2 : 0;
++  /* (local patch: LG's player says "true-hd") */
+ }
+ static int dts_allowed(int kind) { /* (DTS and TrueHD set to Off in Settings > Audio are left to the TV) */
+   return kind == 2 ? !best_truehd_mode() : (kind == 1 && best_dts_mode() != 2);
+@@ -2939,29 +2941,65 @@ static void audio_map_languages(AudioTracks *a) {
+   }
+ }
+ #endif
++/* local patch: LG names a 7.1 E-AC3 track by its AC3 core ("ac3", 6 channels) */
++static int audio_matches_tv(const MkvAudio *a, const VidTrack *t) {
++  if (audio_matches(a, t))
++    return 1;
++  return !strcasecmp(aud_codec_name(a->codec), "EAC3") && !strcasecmp(t->codec, "ac3") &&
++         (!a->lang[0] || !t->lang[0] || lang_match(a->lang, t->lang)) && (!t->channels || t->channels <= a->channels);
++}
++static int audio_map_try(AudioTracks *a, const int *cand) {
++  for (int i = 0; i < a->nFile; i++)
++    if (!audio_matches_tv(&a->file[i], &a->native[cand[i]]))
++      return 0;
++  for (int i = 0; i < a->nFile; i++)
++    a->map[i] = cand[i];
++  return 1;
++}
+ static void audio_map_same_count(AudioTracks *a) {
+   /* Some TVs list the file's default track first, so the lists hold the same tracks in another order. Keep the
+      positions when every pair agrees; otherwise use each track's single match, if that is a one-to-one mapping. */
+-  int pos = 1, byMatch[AUDIO_MAX], taken[AUDIO_MAX] = { 0 };
++  /* local patch: a file with two alike tracks (two "en DTS 7.1") or a 7.1 E-AC3 (LG says "ac3") gave up on the order
++     and kept the positions, so with the default track moved first the menu played the track next to the chosen one.
++     Now: the positions; the default track first and the rest in order (what LG does); each track's single match; the
++     tracks in order, alike ones keeping their order. The first that pairs every track wins. */
++  int cand[AUDIO_MAX], taken[AUDIO_MAX] = { 0 }, d = -1;
+   for (int i = 0; i < a->nFile; i++) {
+-    a->map[i] = i;
+-    pos &= audio_matches(&a->file[i], &a->native[i]);
++    a->map[i] = cand[i] = i;
++    if (d < 0 && a->file[i].def)
++      d = i;
+   }
+-  if (pos)
++  if (audio_map_try(a, cand))
+     return;
+-  for (int i = 0; i < a->nFile; i++) {
++  if (d > 0) {
++    for (int i = 0; i < a->nFile; i++)
++      cand[i] = i == d ? 0 : i < d ? i + 1 : i;
++    if (audio_map_try(a, cand))
++      return;
++  }
++  int ok = 1;
++  for (int i = 0; i < a->nFile && ok; i++) {
+     int seen = 0;
+-    byMatch[i] = -1;
++    cand[i] = -1;
+     for (int j = 0; j < a->nNative; j++)
+-      if (audio_matches(&a->file[i], &a->native[j])) {
+-        byMatch[i] = j;
++      if (audio_matches_tv(&a->file[i], &a->native[j])) {
++        cand[i] = j;
+         seen++;
+       }
+-    if (seen != 1 || taken[byMatch[i]]++)
+-      return; /* ambiguous: the positions stay */
++    ok = seen == 1 && !taken[cand[i]]++;
+   }
+-  for (int i = 0; i < a->nFile; i++)
+-    a->map[i] = byMatch[i];
++  if (ok && audio_map_try(a, cand))
++    return;
++  memset(taken, 0, sizeof taken);
++  for (int i = 0; i < a->nFile; i++) {
++    cand[i] = -1;
++    for (int j = 0; j < a->nNative && cand[i] < 0; j++)
++      if (!taken[j] && audio_matches_tv(&a->file[i], &a->native[j]))
++        taken[cand[i] = j] = 1;
++    if (cand[i] < 0)
++      return; /* no pairing for every track: the positions stay */
++  }
++  audio_map_try(a, cand);
+ }
+ static void audio_read(AudioTracks *a) {
+   a->nFile = mkv_audio_tracks(mkv, a->file, AUDIO_MAX);
+@@ -3023,6 +3061,12 @@ static void audio_read(AudioTracks *a) {
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
      audiolang_for(P.type, P.id, P.langPri, P.langFb);
@@ -244,7 +598,7 @@ index 288a971..cf89b88 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -3052,12 +3059,26 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
+@@ -3052,12 +3096,26 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
        return 2 * (4 - k) + def;
    return def;
  }
@@ -272,7 +626,7 @@ index 288a971..cf89b88 100644
      if (rank > score) {
        score = rank;
        pick = i;
-@@ -3719,7 +3740,7 @@ static void log_play_path(void) {
+@@ -3719,7 +3777,7 @@ static void log_play_path(void) {
    }
    const char *snd = P.dts.conv == 2
                          ? (P.dts.copyA ? "copied into the local stream" : "converted to Dolby Digital by Origin")
@@ -281,7 +635,7 @@ index 288a971..cf89b88 100644
    const char *pic = P.dts.conv == 2 ? (P.dts.dv == 7   ? "Dolby Vision 7 rewritten as 8.1 by Origin"
                                         : P.dts.dv == 5 ? "Dolby Vision 5 by Origin"
                                                         : "copied by Origin")
-@@ -3754,6 +3775,15 @@ static void dts_tick(void) {
+@@ -3754,6 +3812,15 @@ static void dts_tick(void) {
        log_audio_tracks();
      if (listed && tv_cannot_decode_chroma())
        return;
@@ -297,7 +651,7 @@ index 288a971..cf89b88 100644
    }
    if (P.dts.conv) {
      dts_conv_tick();
-@@ -8023,7 +8053,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
+@@ -8023,7 +8090,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
    if (r && !kids_restricted() && !live_channel())
      set_status(r->sum);
    Stream c = *s;
@@ -307,7 +661,7 @@ index 288a971..cf89b88 100644
    if (partyapp_active()) {
      PartyMedia media;
      char key[PARTY_KEY];
-@@ -8263,9 +8294,14 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
+@@ -8263,9 +8331,14 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
      return;
    if (sb_live_play(type, id, vid))
      best_pass_clear(); /* a channel picked again is tried again, with Channel + / - too: it often has one source */
@@ -322,7 +676,18 @@ index 288a971..cf89b88 100644
  /* Kids mode's way in: the title as the service that rated it names it (kids_playable has the rest) */
  void player_choose_restricted(const char *type, const char *id, const char *vid, const char *title) {
    snprintf(kidsTitle, sizeof kidsTitle, "%s", title ? title : "");
-@@ -8836,10 +8872,6 @@ static void info_update(void) {
+@@ -8820,8 +8893,8 @@ static void info_update(void) {
+     return;
+   }
+   char key[256];
+-  snprintf(key, sizeof key, "%s|%d|%d%s|%s|%s|%d", P.res ? P.res : "", P.curAud, P.pick.list, P.pick.addon, P.curSub,
+-           P.sizeTxt, P.nEmb);
++  snprintf(key, sizeof key, "%s|%d|%d%s|%s|%s|%d|%d", P.res ? P.res : "", P.curAud, P.pick.list, P.pick.addon,
++           P.curSub, P.sizeTxt, P.nEmb, mkv_atmos_read(mkv)); /* (local patch: and once the tracks' Atmos is read) */
+   if (!strcmp(key, P.infoKey))
+     return;
+   int first = !P.infoKey[0];
+@@ -8836,10 +8909,6 @@ static void info_update(void) {
      snprintf(chs, sizeof chs, "%s", sp + 1);
      *sp = 0;
    }
@@ -333,7 +698,7 @@ index 288a971..cf89b88 100644
    char aud[96] = "";
    {
      AudioTracks tracks;
-@@ -8849,6 +8881,16 @@ static void info_update(void) {
+@@ -8849,6 +8918,29 @@ static void info_update(void) {
        const MkvAudio *track = &tracks.file[id - FILE_AUDIO_ID];
        const char *ln = lang_name(track->lang);
        snprintf(aud, sizeof aud, "%s", *ln ? ln : track->lang);
@@ -345,12 +710,25 @@ index 288a971..cf89b88 100644
 +      snprintf(chs, sizeof chs, "%s", ts && ts[1] >= '0' && ts[1] <= '9' ? ts + 1 : "");
 +      if (ts && chs[0])
 +        *ts = 0;
-+      int eac3 = !strcmp(tf, "EAC3"), atmos = strcasestr(au, "Atmos") && (eac3 || !strcmp(tf, "TrueHD"));
++      /* Atmos from the track's own first frames; not read yet: LG's flag (the E-AC3 it decodes), then the track's
++         name, then the release's. A 7.1 E-AC3 LG plays as its AC3 core ("ac3") reaches a receiver as DD 5.1. */
++      int k = id - FILE_AUDIO_ID, m = tracks.map[k], known = track->atmos;
++      const VidTrack *nt = m >= 0 && m < tracks.nNative ? &tracks.native[m] : NULL;
++      int eac3 = !strcmp(tf, "EAC3"), core = eac3 && nt && !strcasecmp(nt->codec, "ac3");
++      if (known < 0 && nt && strstr(nt->name, " Atmos"))
++        known = 1;
++      if (core) {
++        snprintf(tf, sizeof tf, "AC3");
++        snprintf(chs, sizeof chs, "%s", nt->channels == 8 ? "7.1" : nt->channels == 2 ? "2.0" : "5.1");
++        eac3 = 0;
++      }
++      int atmos = (eac3 || !strcmp(tf, "TrueHD")) &&
++                  (known > 0 || (known < 0 && (strcasestr(track->name, "Atmos") || strcasestr(au, "Atmos"))));
 +      snprintf(codec, sizeof codec, "%s%s", eac3 ? "DD+" : !strcmp(tf, "AC3") ? "DD" : tf, atmos ? " Atmos" : "");
      } else if (!tracks.nFile) {
        for (int i = 0; i < tracks.nNative; i++)
          if (tracks.native[i].idx == id) {
-@@ -8861,6 +8903,10 @@ static void info_update(void) {
+@@ -8861,6 +8953,10 @@ static void info_update(void) {
      size_t l = strlen(aud);
      snprintf(aud + l, sizeof aud - l, "%s%s", l ? " " : "", chs);
    }

@@ -12,7 +12,11 @@ What the patch changes:
 - Casts from a phone: the TV always picks the source as for a play from its own remote (the phone's link plays only
   when it sent no title id). The place the phone was at, and the subtitles it sent, go with it.
 - The player's sound chip shows the format and channels of the track that plays ("DD 5.1"), not the best one the
-  release's name lists ("TrueHD 7.1").
+  release's name lists ("TrueHD 7.1"). Atmos comes from the track's own first frames (TrueHD's major sync, E-AC3's
+  extension flag, as FFmpeg reads them: one 3 MB read at the start), then LG's flag, then the names. A 7.1 E-AC3 that
+  LG plays as its AC3 core shows as "DD 5.1", which is what a receiver gets.
+- The audio menu plays the chosen track when LG lists the default track first and the file has two alike tracks
+  (two "en DTS 7.1"), a 7.1 E-AC3 (LG says "ac3") or TrueHD (LG says "true-hd"): upstream kept the positions then.
 - AVC pictures the TV can't decode (10-bit Hi10P, 4:2:2, 4:4:4) are recognised from the file's head, as upstream
   does for HEVC 4:2:2 / 4:4:4: LG's player buffered them for ever with no error; now the next source is tried.
 - Audio track choice, for a TV passing sound to a receiver: within the wanted language DTS / TrueHD set to Off in
