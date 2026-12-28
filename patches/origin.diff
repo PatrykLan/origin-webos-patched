@@ -450,18 +450,19 @@ index 9d2d66e..df9d940 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 288a971..58f9e61 100644
+index 288a971..c2a4cf4 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
-@@ -2376,6 +2376,7 @@ static char artName[256], artPoster[512], artBg[512],
+@@ -2376,6 +2376,8 @@ static char artName[256], artPoster[512], artBg[512],
      artLogo[512]; /* the next play's title and pictures as handed over (a phone's) */
  static SubEntry castSubs[16];
  static int castSubsN = -1; /* the next play's subtitles as a phone sent them (-1: none sent) */
-+static double castBestAt; /* local patch: the place a phone cast from, for the next best pick (0: none) */
++static double castBestAt; /* local patch: the place a phone cast from, for the best picks of that video (0: none) */
++static char castBestVid[160]; /* (its video: a next episode doesn't take it; cleared once a picture runs) */
  static void load_ext_subs(int n) {
    if (!P.type[0] || !P.vid[0] || P.isTrailer)
      return;
-@@ -2880,7 +2881,8 @@ static void set_audio(int i, int fileOrd) {
+@@ -2880,7 +2882,8 @@ static void set_audio(int i, int fileOrd) {
  static int aud_kind(const char *codec) { /* the platform's "dts" and Matroska's "A_DTS" */
    char c[32];
    lower(codec, c, sizeof c);
@@ -471,7 +472,7 @@ index 288a971..58f9e61 100644
  }
  static int dts_allowed(int kind) { /* (DTS and TrueHD set to Off in Settings > Audio are left to the TV) */
    return kind == 2 ? !best_truehd_mode() : (kind == 1 && best_dts_mode() != 2);
-@@ -2939,29 +2941,65 @@ static void audio_map_languages(AudioTracks *a) {
+@@ -2939,29 +2942,65 @@ static void audio_map_languages(AudioTracks *a) {
    }
  }
  #endif
@@ -549,7 +550,7 @@ index 288a971..58f9e61 100644
  }
  static void audio_read(AudioTracks *a) {
    a->nFile = mkv_audio_tracks(mkv, a->file, AUDIO_MAX);
-@@ -3023,6 +3061,12 @@ static void audio_read(AudioTracks *a) {
+@@ -3023,6 +3062,12 @@ static void audio_read(AudioTracks *a) {
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
      audiolang_for(P.type, P.id, P.langPri, P.langFb);
@@ -562,10 +563,20 @@ index 288a971..58f9e61 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -3052,12 +3096,26 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
+@@ -3052,12 +3097,38 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
        return 2 * (4 - k) + def;
    return def;
  }
++/* local patch: a commentary or audio-description track by its name: never the default one */
++static int aud_secondary(const char *name) {
++  static const char *const W[] = { "comment", "kommentar", "komentarz", "komentar", "coment", "commento",
++                                   "\xe3\x82\xb3\xe3\x83\xa1\xe3\x83\xb3\xe3\x82\xbf\xe3\x83\xaa\xe3\x83\xbc", /* コメンタリー */
++                                   "descriptive", "audio description", "audiodeskrip", "visually impaired" };
++  for (size_t i = 0; i < sizeof W / sizeof W[0]; i++)
++    if (strcasestr(name, W[i]))
++      return 1;
++  return 0;
++}
 +static int aud_reach(const MkvAudio *t) { /* (local patch) 6 best .. 0 worst, see audio_file_default */
 +  int kind = aud_kind(t->codec);
 +  if (kind) /* set to Off in Settings > Audio: the TV passes it to the receiver whole (DTS Enabler on a rooted TV) */
@@ -584,13 +595,15 @@ index 288a971..58f9e61 100644
 +       DTS / TrueHD set to Off in Settings > Audio first (the TV passes it whole, with DTS Enabler's eARC route);
 +       5.1 / 7.1 E-AC3 or AC3 passes as it is (Atmos and surround kept); then a stereo
 +       track, lossless first; then DTS / TrueHD the app converts to Dolby Digital 5.1; last a 5.1 / 7.1 FLAC, PCM,
-+       AAC... the TV decodes itself and sends on as two channels. The file's default flag only breaks a tie */
-+    int rank = 14 * audio_rank(want, nw, a->file[i].lang, a->file[i].name, 0) + a->file[i].def +
++       AAC... the TV decodes itself and sends on as two channels. The file's default flag only breaks a tie, and a
++       commentary or audio description comes after every other track of its language */
++    int rank = 28 * audio_rank(want, nw, a->file[i].lang, a->file[i].name, 0) +
++               (aud_secondary(a->file[i].name) ? 0 : 14) + a->file[i].def +
 +               (SB_WINDOWED ? 0 : 2 * aud_reach(&a->file[i]));
      if (rank > score) {
        score = rank;
        pick = i;
-@@ -3719,7 +3777,7 @@ static void log_play_path(void) {
+@@ -3719,7 +3790,7 @@ static void log_play_path(void) {
    }
    const char *snd = P.dts.conv == 2
                          ? (P.dts.copyA ? "copied into the local stream" : "converted to Dolby Digital by Origin")
@@ -599,17 +612,17 @@ index 288a971..58f9e61 100644
    const char *pic = P.dts.conv == 2 ? (P.dts.dv == 7   ? "Dolby Vision 7 rewritten as 8.1 by Origin"
                                         : P.dts.dv == 5 ? "Dolby Vision 5 by Origin"
                                                         : "copied by Origin")
-@@ -8023,7 +8081,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
+@@ -8023,7 +8094,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
    if (r && !kids_restricted() && !live_channel())
      set_status(r->sum);
    Stream c = *s;
 -  double at = 0;
-+  double at = castBestAt; /* (local patch: a phone's place, else 0) */
-+  castBestAt = 0;
++  double at = castBestAt > 0 && !strcmp(castBestVid, P.vid) ? castBestAt : 0; /* (local patch: a phone's place;
++                                                                                kept when this source fails) */
    if (partyapp_active()) {
      PartyMedia media;
      char key[PARTY_KEY];
-@@ -8263,9 +8322,14 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
+@@ -8263,9 +8335,15 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
      return;
    if (sb_live_play(type, id, vid))
      best_pass_clear(); /* a channel picked again is tried again, with Channel + / - too: it often has one source */
@@ -620,11 +633,12 @@ index 288a971..58f9e61 100644
 +void player_choose_best_at(const char *type, const char *id, const char *vid, double pos) { /* (local patch) */
 +  player_choose_best(type, id, vid);
 +  castBestAt = pos > 0 ? pos : 0;
++  snprintf(castBestVid, sizeof castBestVid, "%s", vid ? vid : "");
 +}
  /* Kids mode's way in: the title as the service that rated it names it (kids_playable has the rest) */
  void player_choose_restricted(const char *type, const char *id, const char *vid, const char *title) {
    snprintf(kidsTitle, sizeof kidsTitle, "%s", title ? title : "");
-@@ -8820,8 +8884,8 @@ static void info_update(void) {
+@@ -8820,8 +8898,8 @@ static void info_update(void) {
      return;
    }
    char key[256];
@@ -635,7 +649,7 @@ index 288a971..58f9e61 100644
    if (!strcmp(key, P.infoKey))
      return;
    int first = !P.infoKey[0];
-@@ -8836,10 +8900,6 @@ static void info_update(void) {
+@@ -8836,10 +8914,6 @@ static void info_update(void) {
      snprintf(chs, sizeof chs, "%s", sp + 1);
      *sp = 0;
    }
@@ -646,7 +660,7 @@ index 288a971..58f9e61 100644
    char aud[96] = "";
    {
      AudioTracks tracks;
-@@ -8849,6 +8909,29 @@ static void info_update(void) {
+@@ -8849,6 +8923,29 @@ static void info_update(void) {
        const MkvAudio *track = &tracks.file[id - FILE_AUDIO_ID];
        const char *ln = lang_name(track->lang);
        snprintf(aud, sizeof aud, "%s", *ln ? ln : track->lang);
@@ -676,7 +690,7 @@ index 288a971..58f9e61 100644
      } else if (!tracks.nFile) {
        for (int i = 0; i < tracks.nNative; i++)
          if (tracks.native[i].idx == id) {
-@@ -8861,6 +8944,10 @@ static void info_update(void) {
+@@ -8861,6 +8958,10 @@ static void info_update(void) {
      size_t l = strlen(aud);
      snprintf(aud + l, sizeof aud - l, "%s%s", l ? " " : "", chs);
    }
@@ -687,6 +701,14 @@ index 288a971..58f9e61 100644
    char sub[140] = "";
    if (!strncmp(P.curSub, "emb:", 4)) {
      int nn = atoi(P.curSub + 4);
+@@ -9467,6 +9568,7 @@ void player_tick(float dt) {
+   VidState vs = video_state();
+   if (P.started && !P.failed && !P.pictured && video_live()) {
+     P.pictured = 1;
++    castBestAt = 0; /* (local patch: a phone's place is used) */
+     autoFromStart = 0; /* (it began from the start: a later retry resumes from where it got to) */
+     if (!P.isTrailer && strcmp(P.type, "other"))
+       sb_remember_stream(P.id, P.vid, &P.st); /* only a stream that played is Resume's (the P2P one itself, resolved
 diff --git a/src/screens/player.h b/src/screens/player.h
 index 64311af..62c0652 100644
 --- a/src/screens/player.h

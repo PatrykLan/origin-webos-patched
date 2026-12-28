@@ -10,7 +10,8 @@ What the patch changes:
   installs the next patched build.
 - "Force original language" for anime opened by `kitsu:` / `mal:` ids whose details give no IMDb id: Japanese first.
 - Casts from a phone: the TV always picks the source as for a play from its own remote (the phone's link plays only
-  when it sent no title id). The place the phone was at, and the subtitles it sent, go with it.
+  when it sent no title id). The place the phone was at, and the subtitles it sent, go with it, also when
+  the first source fails and the next one is tried.
 - The player's sound chip shows the format and channels of the track that plays ("DD 5.1"), not the best one the
   release's name lists ("TrueHD 7.1"). Atmos comes from the track's own first frames (TrueHD's major sync, E-AC3's
   extension flag, as FFmpeg reads them: one 3 MB read at the start), then LG's flag, then the names. A 7.1 E-AC3 that
@@ -19,7 +20,8 @@ What the patch changes:
   (two "en DTS 7.1"), a 7.1 E-AC3 (LG says "ac3") or TrueHD (LG says "true-hd"): upstream kept the positions then.
 - Audio track choice, for a TV passing sound to a receiver: within the wanted language DTS / TrueHD set to Off in
   Settings > Audio comes first (a rooted TV with DTS Enabler passes it whole over eARC), then a 5.1 / 7.1 E-AC3 or AC3 (it passes as it is), then a stereo track (lossless first), then DTS /
-  TrueHD (converted to Dolby Digital 5.1), last a 5.1 FLAC / PCM / AAC, which the TV decodes and sends on as stereo.
+  TrueHD (converted to Dolby Digital 5.1), last a 5.1 FLAC / PCM / AAC, which the TV decodes and sends on as stereo. A commentary or audio description track (by its name)
+  comes after every other track of its language.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 
 Dropped as no longer needed (2026-12-28): Dolby Vision profile 8 through the `dv-hls` repacking server and its buffer
