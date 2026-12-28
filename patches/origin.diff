@@ -346,19 +346,19 @@ index ce89bb6..e7127b4 100644
  #define RESULT_AGE (12 * 3600)
  #define INFLIGHT \
 diff --git a/src/core/stremio.c b/src/core/stremio.c
-index 86046f7..0667f23 100644
+index 86046f7..a0a893f 100644
 --- a/src/core/stremio.c
 +++ b/src/core/stremio.c
-@@ -1865,6 +1865,30 @@ int sb_video_search_available(void) {
+@@ -1865,6 +1865,39 @@ int sb_video_search_available(void) {
    return available;
  }
  
 +
 +/* local patch: TVDB's old episode pictures are 400x225. TMDB's still of the same episode, through metahub, is used
-+   instead: the IMDb id is the episode's own ("tt123:2:5") or else the title's imdb_id with the episode's season and number.
++   instead: the IMDb id is the episode's own ("tt123:2:5") or else the title's imdb_id with imdbSeason/imdbEpisode or the episode's season and number.
 +   Returns 1 when out was filled */
-+int sb_tvdb_ep_upgrade(const char *thumb, const char *vid, const char *imdb, int season, int episode, const char *size,
-+                       char *out, size_t cap) {
++int sb_tvdb_ep_upgrade(const char *thumb, const char *vid, const char *imdb, int season, int episode, int imdbSe,
++                       int imdbEp, const char *size, char *out, size_t cap) {
 +  if (!thumb || !strstr(thumb, "artworks.thetvdb.com/banners/") || strstr(thumb, "/v4/") || !strstr(thumb, "episodes/"))
 +    return 0;
 +  char tt[32] = "";
@@ -366,8 +366,17 @@ index 86046f7..0667f23 100644
 +  if (vid && !strncmp(vid, "tt", 2) && sscanf(vid, "%31[^:]:%d:%d", tt, &se, &ep) == 3) {
 +  } else if (imdb && !strncmp(imdb, "tt", 2) && strlen(imdb) < sizeof tt) {
 +    snprintf(tt, sizeof tt, "%s", imdb);
-+    se = season;
-+    ep = episode;
++    /* a kitsu:/mal: title is one season of the IMDb series and its episodes say season 1: only the imdb numbers
++       fit there; without them the addon's picture stays (upstream review, origin#900) */
++    if (imdbSe >= 0 && imdbEp > 0) {
++      se = imdbSe;
++      ep = imdbEp;
++    } else if (vid && (!strncmp(vid, "kitsu:", 6) || !strncmp(vid, "mal:", 4)))
++      return 0;
++    else {
++      se = season;
++      ep = episode;
++    }
 +  }
 +  if (!tt[0] || se < 0 || ep <= 0)
 +    return 0;
@@ -381,14 +390,14 @@ index 86046f7..0667f23 100644
  /* The picture sizes asked for: the big ones where the device can afford them. A desktop always (its screen is bigger
     and finer than a TV's share of it); a webOS TV with the memory the Home billboard asks for (board.c bill_hi: over 2.5
 diff --git a/src/core/stremio.h b/src/core/stremio.h
-index aa9e2a0..98ea35d 100644
+index aa9e2a0..971457a 100644
 --- a/src/core/stremio.h
 +++ b/src/core/stremio.h
 @@ -337,4 +337,5 @@ int sb_stream_subs(const Stream *s, SubEntry **out);
  /* ---- search ---- */
  const char *sb_suggest_headers(char *buf, size_t cap); /* the request headers that ask for the language chosen */
  unsigned sb_suggest(const char *q, void (*cb)(ItemList *list, char names[6][128], int nnames, void *ud), void *ud);
-+int sb_tvdb_ep_upgrade(const char *thumb, const char *vid, const char *imdb, int season, int episode, const char *size, char *out, size_t cap);
++int sb_tvdb_ep_upgrade(const char *thumb, const char *vid, const char *imdb, int season, int episode, int imdbSe, int imdbEp, const char *size, char *out, size_t cap);
  #endif
 diff --git a/src/core/update.c b/src/core/update.c
 index e0d7253..0ae2fcf 100644
@@ -414,7 +423,7 @@ index e0d7253..0ae2fcf 100644
  typedef struct {
    char ver[24], url[512], sha[72];
 diff --git a/src/screens/detail.c b/src/screens/detail.c
-index 9d2d66e..df9d940 100644
+index 9d2d66e..d0017a7 100644
 --- a/src/screens/detail.c
 +++ b/src/screens/detail.c
 @@ -1028,6 +1028,7 @@ typedef struct {
@@ -425,19 +434,21 @@ index 9d2d66e..df9d940 100644
  } EpRec;
  static struct {
    int ok;
-@@ -1190,7 +1191,10 @@ static void ep_make(EpRec *r, int i) {
+@@ -1190,7 +1191,12 @@ static void ep_make(EpRec *r, int i) {
    int season = (int)js_num(v, "season", -1);
    r->src[0] = 0;
    const char *th = js_str(v, "thumbnail", NULL);
 -  if (th && *th)
 +  r->alt[0] = 0;
-+  if (sb_tvdb_ep_upgrade(th, js_str(v, "id", ""), js_str(D.meta, "imdb_id", NULL), season, r->epNum, "w780", r->src, sizeof r->src))
++  if (sb_tvdb_ep_upgrade(th, js_str(v, "id", ""), js_str(D.meta, "imdb_id", NULL), season, r->epNum,
++                         (int)js_numstr(v, "imdbSeason", -1), (int)js_numstr(v, "imdbEpisode", -1), "w780", r->src,
++                         sizeof r->src))
 +    snprintf(r->alt, sizeof r->alt, "%s", th); /* local patch: TMDB's still in place of TVDB's small one, that one kept */
 +  else if (th && *th)
      snprintf(r->src, sizeof r->src, "%s", th);
    else if (sb_is_imdb(ID()) && season >= 0)
      snprintf(r->src, sizeof r->src, "https://episodes.metahub.space/%s/%d/%d/w780.jpg", ID(), season, r->epNum);
-@@ -2268,6 +2272,11 @@ static void draw_ep(int i, float x, float y, int ovMax) {
+@@ -2268,6 +2274,11 @@ static void draw_ep(int i, float x, float y, int ovMax) {
    /* stills cut to the card with their corners once (the plain image program draws them) */
    GLuint t = src[0] ? img_get_shaped(src, (int)TW, (int)TH, 18, 1) : 0;
    int fb = !src[0] || img_shaped_failed(src, (int)TW, (int)TH, 18, 1);
@@ -723,7 +734,7 @@ index 64311af..62c0652 100644
  void player_shuffle_episodes(const char *type, const char *id, const cJSON *videos);
  int player_open(void);
 diff --git a/src/screens/revpanel.c b/src/screens/revpanel.c
-index 82ec301..dcbb9fb 100644
+index 82ec301..bd5cf81 100644
 --- a/src/screens/revpanel.c
 +++ b/src/screens/revpanel.c
 @@ -80,7 +80,7 @@ static struct {
@@ -735,19 +746,21 @@ index 82ec301..dcbb9fb 100644
    int logoOn, layLogo;
    int synN, synMax, nShown;
    const RevTile *tiles[6];
-@@ -557,7 +557,10 @@ static void layout(void) {
+@@ -557,7 +557,12 @@ static void layout(void) {
      snprintf(R.info, sizeof R.info, "%s%s%s", rt, rt[0] && d[0] ? "  \xc2\xb7  " : "", d);
      snprintf(R.syn, sizeof R.syn, "%s", js_str(v, "overview", js_str(v, "description", "")));
      const char *th = js_str(v, "thumbnail", NULL);
 -    if (th && *th)
 +    R.stillAlt[0] = 0;
-+    if (sb_tvdb_ep_upgrade(th, js_str(v, "id", ""), js_str(m, "imdb_id", NULL), R.season, R.episode, "w780", R.still, sizeof R.still))
++    if (sb_tvdb_ep_upgrade(th, js_str(v, "id", ""), js_str(m, "imdb_id", NULL), R.season, R.episode,
++                           (int)js_numstr(v, "imdbSeason", -1), (int)js_numstr(v, "imdbEpisode", -1), "w780", R.still,
++                           sizeof R.still))
 +      snprintf(R.stillAlt, sizeof R.stillAlt, "%s", th); /* local patch */
 +    else if (th && *th)
        snprintf(R.still, sizeof R.still, "%s", th);
      else if (sb_is_imdb(R.it.id))
        snprintf(R.still, sizeof R.still, "https://episodes.metahub.space/%s/%d/%d/w780.jpg", R.it.id, R.season,
-@@ -1127,6 +1130,8 @@ static void draw_left(float x, float top, int rtl) {
+@@ -1127,6 +1132,8 @@ static void draw_left(float x, float top, int rtl) {
      float u0 = 0, v0 = 0, u1 = 1, v1 = 1, rad = 0;
      if (R.still[0] && is_ep()) {
        t = img_get_shaped(R.still, 589, 331, 18, 1);
