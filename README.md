@@ -25,6 +25,7 @@ What the patch changes:
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 - Launchers such as Home+: a launch with `contentTarget` (`stremio:///detail/<type>/<id>[/<video>]`) plays the title on from
   where it stopped when it is in Continue Watching, else opens its page; with `"fromStart": true` it plays from the start.
+  Also when the app is already running (webOS 6+: the app takes SAM's `registerApp` over from SDL). Upstream: #929.
 
 Dropped as no longer needed (2026-12-28): Dolby Vision profile 8 through the `dv-hls` repacking server and its buffer
 control, and tying LG's audio list to the file's by position without TrueHD / DTS. With DTS Enabler, LG's player shows a

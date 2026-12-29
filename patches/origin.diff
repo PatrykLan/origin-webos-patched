@@ -1,50 +1,75 @@
 diff --git a/src/core/app.c b/src/core/app.c
-index 7f78773..555f1ae 100644
+index 7f78773..466ee28 100644
 --- a/src/core/app.c
 +++ b/src/core/app.c
-@@ -1936,6 +1936,7 @@ void app_open_external(const char *url, const char *name) {
+@@ -1,5 +1,6 @@
+ #include "core/partyapp.h"
+ #include "core/app.h"
++#include "core/launchlink.h"
+ #include "platform/plat.h"
+ #include "core/bgtrailer.h"
+ #include "core/trailer.h"
+@@ -1936,13 +1937,27 @@ void app_open_external(const char *url, const char *name) {
  }
  static SDL_SpinLock linkLock;
  static char linkPending[512];
-+static int linkResume; /* (local patch) the pending link came from a launcher's contentTarget */
++static int linkPlay; /* the pending link came from a launcher: 1 plays on from Continue Watching, 2 from the start */
  void app_link(const char *url) {
    if (!url || strlen(url) >= sizeof linkPending)
      return;
-@@ -1943,6 +1944,14 @@ void app_link(const char *url) {
+   SDL_AtomicLock(&linkLock);
    snprintf(linkPending, sizeof linkPending, "%s", url);
++  linkPlay = 0;
    SDL_AtomicUnlock(&linkLock);
  }
-+void app_link_resume(const char *url, int fromStart) {
-+  if (!url || strlen(url) >= sizeof linkPending)
++/* a launcher's link (core/launchlink.h): webOS at the start (main.c) and on a relaunch (plat_webos.c) */
++void app_link_launch(const char *json) {
++  char l[sizeof linkPending];
++  int fromStart;
++  if (!launch_link(json, l, sizeof l, &fromStart))
 +    return;
 +  SDL_AtomicLock(&linkLock);
-+  snprintf(linkPending, sizeof linkPending, "%s", url);
-+  linkResume = fromStart ? 2 : 1; /* (2: Play From Beginning) */
++  snprintf(linkPending, sizeof linkPending, "%s", l);
++  linkPlay = fromStart ? 2 : 1;
 +  SDL_AtomicUnlock(&linkLock);
++  fprintf(stderr, "[link] from a launcher%s\n", fromStart ? ", from the start" : "");
 +}
  #if !SB_WINDOWED
  /* the title of an origin://detail/<type>/<id> link: 1 its film is open, 0 another's is, -1 the link names no title */
  static int link_is_open(const char *u) {
-@@ -1974,6 +1983,8 @@ void app_link_tick(void) {
+@@ -1963,8 +1978,10 @@ void app_link_tick(void) {
+     SDL_AtomicLock(&linkLock);
+     snprintf(u, sizeof u, "%s", linkPending);
+     int same = *u ? link_is_open(u) : -1;
+-    if (*u && same)
++    if (*u && same) {
+       linkPending[0] = 0; /* (nothing to open, or a broken link: any app can send one, the film goes on) */
++      linkPlay = 0;
++    }
+     SDL_AtomicUnlock(&linkLock);
+     if (!same)
+       player_close();
+@@ -1974,6 +1991,8 @@ void app_link_tick(void) {
    SDL_AtomicLock(&linkLock);
    snprintf(u, sizeof u, "%s", linkPending);
    linkPending[0] = 0;
-+  int resume = linkResume;
-+  linkResume = 0;
++  int play = linkPlay;
++  linkPlay = 0;
    SDL_AtomicUnlock(&linkLock);
    if (!u[0] || player_open())
      return;
-@@ -2006,6 +2017,16 @@ void app_link_tick(void) {
+@@ -2006,6 +2025,17 @@ void app_link_tick(void) {
    }
    t[n] = 0;
    ok = ok && parts >= 1 && t[n - 1] != '/' && (!*p || *p == '?' || *p == '#'); /* (a type and an id, nothing cut off) */
-+  if (ok && resume) { /* (local patch) a launcher's Continue Watching card: on from where it was, as the app's own card */
++  /* a launcher's card plays as Continue Watching's does; in a Kids profile a link opens nothing (app_open_external) */
++  if (ok && play && !kids_active()) {
 +    char ty[32] = "", id[128] = "", vid[128] = "";
 +    sscanf(t + 18, "%31[^/]/%127[^/]/%127s", ty, id, vid);
 +    Stream st;
 +    if (*id && sb_resume_stream(id, *vid ? vid : id, &st)) {
-+      fprintf(stderr, "[link] launcher: %s\n", resume == 2 ? "playing from the start" : "playing on");
-+      app_play_auto(&st, ty, id, *vid ? vid : id, resume == 2);
++      fprintf(stderr, "[link] playing %s\n", play == 2 ? "from the start" : "on");
++      app_play_auto(&st, ty, id, *vid ? vid : id, play == 2);
 +      return;
 +    }
 +  }
@@ -52,14 +77,16 @@ index 7f78773..555f1ae 100644
    if (ok)
      app_open_external(t, "");
 diff --git a/src/core/app.h b/src/core/app.h
-index 0db9092..f81f0b2 100644
+index 0db9092..b367b66 100644
 --- a/src/core/app.h
 +++ b/src/core/app.h
-@@ -110,6 +110,7 @@ void app_open_external(
+@@ -110,6 +110,9 @@ void app_open_external(
  /* a link from outside the app that opens a title, origin://detail/<type>/<id>[/<video id>] (the system: a tap in a
     browser or another app). Any thread; kept until app_link_tick can open it: signed in, past the start, no film */
  void app_link(const char *url);
-+void app_link_resume(const char *url, int fromStart); /* (local patch) a launcher's link: its title plays on from Continue Watching, else its page */
++/* webOS: a launch's or relaunch's parameters (core/launchlink.h). A launcher's contentTarget plays on from Continue
++   Watching, or from the start with "fromStart": true, and else opens the title's page */
++void app_link_launch(const char *json);
  void app_link_tick(void);
  void app_refresh_boards(void); /* the library changed: the boards rebuild */
  void app_cw_stale(void); /* Up next changed: Continue Watching is built again where it shows */
@@ -86,6 +113,42 @@ index d5c9d09..c1e83b4 100644
    player_play_at(&s, type, id, vid, p->pos); /* pos 0: where it was left, as a play on the TV */
  }
  static void on_cmd(int cmd, double pos) {
+diff --git a/src/core/launchlink.h b/src/core/launchlink.h
+new file mode 100644
+index 0000000..074d2b8
+--- /dev/null
++++ b/src/core/launchlink.h
+@@ -0,0 +1,30 @@
++/* A launcher's link, as webOS hands it to a native app: {"event":"launch"|"relaunch",...,"parameters":{...}} (argv[1]
++   at the start on webOS 6 and later, and SAM's registerApp answer while the app runs), or the parameters themselves
++   (argv[1] on older TVs). parameters.contentTarget is the stremio:///detail/<type>/<id>[/<video id>] that launchers
++   such as Home+ send for a Continue Watching card; "fromStart": true (only that value) asks for the start. Header
++   only: the app (core/app.c) and its test (tests/launchlink) share it. */
++#ifndef SB_LAUNCHLINK_H
++#define SB_LAUNCHLINK_H
++#include "cJSON.h"
++#include <stdio.h>
++#include <string.h>
++
++/* 1 with the link as origin:///detail/... in out, and *fromStart; 0 when the launch names no title (out is then "") */
++static inline int launch_link(const char *json, char *out, size_t n, int *fromStart) {
++  *fromStart = 0;
++  if (n)
++    out[0] = 0;
++  cJSON *j = json ? cJSON_Parse(json) : NULL;
++  cJSON *p = j ? cJSON_GetObjectItemCaseSensitive(j, "parameters") : NULL;
++  if (!cJSON_IsObject(p))
++    p = j;
++  const char *ct = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(p, "contentTarget"));
++  int ok = ct && !strncmp(ct, "stremio:///detail/", 18) && ct[18] && strlen(ct) - 11 + 10 < n;
++  if (ok) {
++    snprintf(out, n, "origin:///%s", ct + 11); /* (stremio:/// -> origin:///, the rest as it is) */
++    *fromStart = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(p, "fromStart"));
++  }
++  cJSON_Delete(j);
++  return ok;
++}
++#endif
 diff --git a/src/core/mkvsubs.c b/src/core/mkvsubs.c
 index 0250798..b72804e 100644
 --- a/src/core/mkvsubs.c
@@ -489,38 +552,101 @@ index e0d7253..0ae2fcf 100644
  typedef struct {
    char ver[24], url[512], sha[72];
 diff --git a/src/main.c b/src/main.c
-index 733b56c..4f29076 100644
+index 733b56c..6dbe15a 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -254,6 +254,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
- }
- #endif
- #include "core/castlink.h"
-+#include "cJSON.h"
- #include "core/applog.h"
- #include "core/httpd.h"
- #include "platform/plat.h"
-@@ -834,6 +835,20 @@ static void crash_stack(void) {
+@@ -834,6 +834,10 @@ static void crash_stack(void) {
  int main(int argc, char **argv) {
    clock_gettime(CLOCK_MONOTONIC, &bootT0);
    scrollin_launch_params(argc, argv);
 +#if SB_WEBOS
-+  if (argc > 1 && argv[1]) { /* (local patch) a launcher's params.contentTarget, stremio:///detail/<type>/<id>[/<video>] */
-+    cJSON *lp = cJSON_Parse(argv[1]);
-+    cJSON *pp = lp ? cJSON_GetObjectItemCaseSensitive(lp, "parameters") : NULL; /* (webOS: {"event":"launch",...,"parameters":{...}}) */
-+    const char *ct = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cJSON_IsObject(pp) ? pp : lp, "contentTarget"));
-+    if (ct && !strncmp(ct, "stremio:///detail/", 18)) {
-+      char l[512];
-+      snprintf(l, sizeof l, "origin:///%s", ct + 11);
-+      cJSON *fs = cJSON_GetObjectItemCaseSensitive(cJSON_IsObject(pp) ? pp : lp, "fromStart"); /* (Home+ local patch: Play From Beginning) */
-+      app_link_resume(l, cJSON_IsTrue(fs) || (cJSON_IsNumber(fs) && fs->valuedouble != 0));
-+    }
-+    cJSON_Delete(lp);
-+  }
++  if (argc > 1)
++    app_link_launch(argv[1]); /* (a launcher's contentTarget) */
 +#endif
    setlocale(LC_NUMERIC, "C");
  #if SB_PREVIEW
    signal(SIGABRT, on_alarm);
+diff --git a/src/platform/webos/plat_webos.c b/src/platform/webos/plat_webos.c
+index 665de82..a033571 100644
+--- a/src/platform/webos/plat_webos.c
++++ b/src/platform/webos/plat_webos.c
+@@ -4,6 +4,7 @@
+ #include "platform/plat.h"
+ #include "core/keys.h"
+ #include "core/applog.h"
++#include "core/app.h"
+ #include "cJSON.h"
+ #include <SDL2/SDL_webOS.h>
+ #include <stdio.h>
+@@ -66,6 +67,51 @@ static int writable_dir(const char *d) {
+   unlink(p);
+   return 1;
+ }
++/* A launcher's link to the running app. LG's SDL subscribes to SAM's registerApp itself, and on a "relaunch" (the app
++   brought forward by a launch while it runs) it raises the window but drops the launch's parameters, so a Home+ card
++   picked while Origin was in the back opened nothing. So Origin subscribes itself, with the payload SDL uses, and tells
++   SDL to skip its own: a "relaunch" raises the window as SDL did and hands contentTarget on (app_link_launch), and a
++   "close" quits as SDL did, through the app's own quit. Only on webOS 6 and later (tried on a C1, webOS 6.5): on an
++   older TV an SDL that ignored the hint would register twice, so there a link comes with a cold start only. The
++   answers reach on_app_event from plat_luna_pump(), on the main thread, also while the app is in the back. */
++static SDL_Window *mainWin;
++static void *close_backstop(void *ud) {
++  (void)ud;
++  sleep(5);
++  fprintf(stderr, "[life] close: the quit took over 5 s, leaving now\n");
++  _exit(0);
++}
++static void on_app_event(const char *payload, void *ud) {
++  (void)ud;
++  cJSON *j = payload ? cJSON_Parse(payload) : NULL;
++  const char *ev = j ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "event")) : NULL;
++  if (ev && !strcmp(ev, "relaunch")) {
++    fprintf(stderr, "[life] relaunched\n");
++    if (mainWin)
++      SDL_RaiseWindow(mainWin);
++    app_link_launch(payload);
++  } else if (ev && !strcmp(ev, "close")) {
++    fprintf(stderr, "[life] close asked by the system\n");
++    SDL_Event q;
++    SDL_zero(q);
++    q.type = SDL_QUIT;
++    SDL_PushEvent(&q);
++    pthread_t t;
++    if (!pthread_create(&t, NULL, close_backstop, NULL))
++      pthread_detach(t);
++  }
++  cJSON_Delete(j);
++}
++static void register_app(const char *appId, int webosMajor) {
++  if (webosMajor < 6 || !appId || !*appId || strspn(appId, "abcdefghijklmnopqrstuvwxyz0123456789.-_") != strlen(appId))
++    return;
++  char p[300];
++  snprintf(p, sizeof p, "{\"id\":\"%s\"}", appId);
++  int on = plat_luna_subscribe("luna://com.webos.applicationManager/registerApp", p, on_app_event, NULL) != 0;
++  if (on)
++    SDL_SetHint("SDL_HINT_WEBOS_REGISTER_APP", "1"); /* (LG's SDL then leaves registerApp to the app) */
++  fprintf(stderr, "[life] SAM registerApp: %s\n", on ? "the app's own (launcher links on relaunch)" : "left to SDL");
++}
+ void plat_pre_init(const char *appId) {
+   {
+     char lp[256];
+@@ -149,6 +195,7 @@ void plat_pre_init(const char *appId) {
+     }
+   }
+   snprintf(devName, sizeof devName, "LG webOS %s", rel);
++  register_app(appId, atoi(rel));
+ }
+ /* Settings > Language "Auto": the TV's UI language, from its settings service, as the system apps read it. The call
+    runs on a worker of its own, started with the window (plat_post_window), so it overlaps the rest of the start-up;
+@@ -238,7 +285,7 @@ int plat_take_locale_change(void) {
+   return pending;
+ }
+ void plat_post_window(SDL_Window *w) {
+-  (void)w;
++  mainWin = w;
+   foregroundSub = plat_luna_subscribe("luna://com.webos.applicationManager/getForegroundAppInfo",
+                                       "{\"subscribe\":true}", on_foreground, NULL) != 0;
+   fprintf(stderr, "[life] SAM foreground subscription: %s\n", foregroundSub ? "on" : "unavailable");
 diff --git a/src/screens/detail.c b/src/screens/detail.c
 index 9d2d66e..d0017a7 100644
 --- a/src/screens/detail.c
@@ -881,3 +1007,95 @@ index f45dd25..8a8c407 100644
      if (c->backdrop[0])
        snprintf(it->background, sizeof it->background, "https://image.tmdb.org/t/p/w1280%s", c->backdrop);
      else
+diff --git a/tests/launchlink/launchlink_test.c b/tests/launchlink/launchlink_test.c
+new file mode 100644
+index 0000000..eb65292
+--- /dev/null
++++ b/tests/launchlink/launchlink_test.c
+@@ -0,0 +1,59 @@
++/* a launcher's link (core/launchlink.h): the title it names, "from the start", and the launches that name none */
++#include "core/launchlink.h"
++#include <stdio.h>
++#include <string.h>
++
++static int failed;
++static void link(const char *what, const char *json, size_t n, const char *want, int wantStart) {
++  char out[512];
++  int start = -1;
++  int got = launch_link(json, out, n, &start);
++  int ok = want ? got && !strcmp(out, want) && start == wantStart : !got && !out[0] && !start;
++  printf("%s %s: \"%s\"%s\n", ok ? "ok  " : "FAIL", what, out, start ? " from the start" : "");
++  if (!ok)
++    failed++;
++}
++
++int main(void) {
++  const size_t N = 512;
++  link(
++      "webOS 6 launch",
++      "{\"event\":\"launch\",\"appId\":\"x\",\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt15239678\"}}",
++      N, "origin:///detail/movie/tt15239678", 0);
++  link(
++      "relaunch while running",
++      "{\"event\":\"relaunch\",\"reason\":\"undefined\",\"parameters\":{\"contentTarget\":\"stremio:///detail/series/tt0388629/tt0388629:1:5\"},\"returnValue\":true}",
++      N, "origin:///detail/series/tt0388629/tt0388629:1:5", 0);
++  link("older webOS: the parameters themselves", "{\"contentTarget\":\"stremio:///detail/movie/tt0111161\"}", N,
++       "origin:///detail/movie/tt0111161", 0);
++  link("Home+ with \"cast\" beside it",
++       "{\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt1\",\"cast\":1}}", N,
++       "origin:///detail/movie/tt1", 0);
++  link("from the start", "{\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt1\",\"fromStart\":true}}", N,
++       "origin:///detail/movie/tt1", 1);
++  link("fromStart false", "{\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt1\",\"fromStart\":false}}", N,
++       "origin:///detail/movie/tt1", 0);
++  link("fromStart 1 is not true",
++       "{\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt1\",\"fromStart\":1}}", N,
++       "origin:///detail/movie/tt1", 0);
++  link("fromStart \"true\" is not true",
++       "{\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt1\",\"fromStart\":\"true\"}}", N,
++       "origin:///detail/movie/tt1", 0);
++  link("a launch without parameters", "{\"event\":\"launch\",\"appId\":\"x\",\"parameters\":{}}", N, NULL, 0);
++  link("a relaunch without parameters", "{\"event\":\"relaunch\",\"appId\":\"x\"}", N, NULL, 0);
++  link("another kind of link", "{\"parameters\":{\"contentTarget\":\"https://example.com/x\"}}", N, NULL, 0);
++  link("stremio:///detail/ with nothing after it", "{\"parameters\":{\"contentTarget\":\"stremio:///detail/\"}}", N,
++       NULL, 0);
++  link("contentTarget not a string", "{\"parameters\":{\"contentTarget\":5}}", N, NULL, 0);
++  link("fromStart without a title", "{\"parameters\":{\"fromStart\":true}}", N, NULL, 0);
++  link("not JSON", "contentTarget=stremio:///detail/movie/tt1", N, NULL, 0);
++  link("no argument", NULL, N, NULL, 0);
++  link("too long for the buffer", "{\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt0111161\"}}", 32,
++       NULL, 0);
++  link("just fits", "{\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt1\"}}", 27,
++       "origin:///detail/movie/tt1", 0);
++  link("one short", "{\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt1\"}}", 26, NULL, 0);
++  if (failed)
++    printf("%d failed\n", failed);
++  return failed != 0;
++}
+diff --git a/tests/launchlink/run.sh b/tests/launchlink/run.sh
+new file mode 100755
+index 0000000..4791483
+--- /dev/null
++++ b/tests/launchlink/run.sh
+@@ -0,0 +1,8 @@
++#!/bin/bash
++# tests/launchlink/run.sh : builds the launcher link test (core/launchlink.h with cJSON) and runs it; SB_ASAN=1 for a sanitizer build
++set -euo pipefail
++ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; OUT="${OUT:-$ROOT/build}"; mkdir -p "$OUT"
++cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -O1 -g ${SB_ASAN:+-fsanitize=address,undefined} -I"$ROOT/src" \
++  -I"$ROOT/third_party/cjson" "$ROOT/tests/launchlink/launchlink_test.c" "$ROOT/third_party/cjson/cJSON.c" \
++  -o "$OUT/launchlink_test"
++"$OUT/launchlink_test" && echo "all passed"
+diff --git a/tests/run-all.sh b/tests/run-all.sh
+index 1e5f198..2121334 100755
+--- a/tests/run-all.sh
++++ b/tests/run-all.sh
+@@ -6,7 +6,7 @@
+ set -u
+ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+ export OUT="${OUT:-$ROOT/build}"; mkdir -p "$OUT"
+-TESTS="a11y addons androidkeys androidmem anilist appleloc audiolang best/early.sh best/first.sh best/lang.sh best/rank.sh bidi catcache clockfmt collections contain convstat convwait discord eptag faces framestep fuzz gfxnest history hlsrw holdboost httpkeys i18n imgload imgpolicy instantseek iosfonts iptv lanstream layout libindex libopen libsync libwatch loadwatch logseal logurl metaask mkvidx netcap netproto nowplaying nuvio p2p party postcredits rdpar realtime recs reltime resume seek stallwatch statemirror statewrite stprof streamid subs swipe sysfont tedit textcase tizen-alt tizen-load tizenkeys tmcol touchmirror trackmem updinst upnext usbmnt usenet volwheel webos-load"
++TESTS="a11y addons androidkeys androidmem anilist appleloc audiolang best/early.sh best/first.sh best/lang.sh best/rank.sh bidi catcache clockfmt collections contain convstat convwait discord eptag faces framestep fuzz gfxnest history hlsrw holdboost httpkeys i18n imgload imgpolicy instantseek iosfonts iptv lanstream launchlink layout libindex libopen libsync libwatch loadwatch logseal logurl metaask mkvidx netcap netproto nowplaying nuvio p2p party postcredits rdpar realtime recs reltime resume seek stallwatch statemirror statewrite stprof streamid subs swipe sysfont tedit textcase tizen-alt tizen-load tizenkeys tmcol touchmirror trackmem updinst upnext usbmnt usenet volwheel webos-load"
+ failed=""
+ TESTS="$TESTS awayload livetv reviews videos"
+ TESTS="$TESTS livewin piptone recentq"
