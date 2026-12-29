@@ -1,3 +1,68 @@
+diff --git a/src/core/app.c b/src/core/app.c
+index 7f78773..555f1ae 100644
+--- a/src/core/app.c
++++ b/src/core/app.c
+@@ -1936,6 +1936,7 @@ void app_open_external(const char *url, const char *name) {
+ }
+ static SDL_SpinLock linkLock;
+ static char linkPending[512];
++static int linkResume; /* (local patch) the pending link came from a launcher's contentTarget */
+ void app_link(const char *url) {
+   if (!url || strlen(url) >= sizeof linkPending)
+     return;
+@@ -1943,6 +1944,14 @@ void app_link(const char *url) {
+   snprintf(linkPending, sizeof linkPending, "%s", url);
+   SDL_AtomicUnlock(&linkLock);
+ }
++void app_link_resume(const char *url, int fromStart) {
++  if (!url || strlen(url) >= sizeof linkPending)
++    return;
++  SDL_AtomicLock(&linkLock);
++  snprintf(linkPending, sizeof linkPending, "%s", url);
++  linkResume = fromStart ? 2 : 1; /* (2: Play From Beginning) */
++  SDL_AtomicUnlock(&linkLock);
++}
+ #if !SB_WINDOWED
+ /* the title of an origin://detail/<type>/<id> link: 1 its film is open, 0 another's is, -1 the link names no title */
+ static int link_is_open(const char *u) {
+@@ -1974,6 +1983,8 @@ void app_link_tick(void) {
+   SDL_AtomicLock(&linkLock);
+   snprintf(u, sizeof u, "%s", linkPending);
+   linkPending[0] = 0;
++  int resume = linkResume;
++  linkResume = 0;
+   SDL_AtomicUnlock(&linkLock);
+   if (!u[0] || player_open())
+     return;
+@@ -2006,6 +2017,16 @@ void app_link_tick(void) {
+   }
+   t[n] = 0;
+   ok = ok && parts >= 1 && t[n - 1] != '/' && (!*p || *p == '?' || *p == '#'); /* (a type and an id, nothing cut off) */
++  if (ok && resume) { /* (local patch) a launcher's Continue Watching card: on from where it was, as the app's own card */
++    char ty[32] = "", id[128] = "", vid[128] = "";
++    sscanf(t + 18, "%31[^/]/%127[^/]/%127s", ty, id, vid);
++    Stream st;
++    if (*id && sb_resume_stream(id, *vid ? vid : id, &st)) {
++      fprintf(stderr, "[link] launcher: %s\n", resume == 2 ? "playing from the start" : "playing on");
++      app_play_auto(&st, ty, id, *vid ? vid : id, resume == 2);
++      return;
++    }
++  }
+   fprintf(stderr, "[link] %s\n", ok ? "opening title" : "ignored invalid link");
+   if (ok)
+     app_open_external(t, "");
+diff --git a/src/core/app.h b/src/core/app.h
+index 0db9092..f81f0b2 100644
+--- a/src/core/app.h
++++ b/src/core/app.h
+@@ -110,6 +110,7 @@ void app_open_external(
+ /* a link from outside the app that opens a title, origin://detail/<type>/<id>[/<video id>] (the system: a tap in a
+    browser or another app). Any thread; kept until app_link_tick can open it: signed in, past the start, no film */
+ void app_link(const char *url);
++void app_link_resume(const char *url, int fromStart); /* (local patch) a launcher's link: its title plays on from Continue Watching, else its page */
+ void app_link_tick(void);
+ void app_refresh_boards(void); /* the library changed: the boards rebuild */
+ void app_cw_stale(void); /* Up next changed: Continue Watching is built again where it shows */
 diff --git a/src/core/castlink.c b/src/core/castlink.c
 index d5c9d09..c1e83b4 100644
 --- a/src/core/castlink.c
@@ -423,6 +488,39 @@ index e0d7253..0ae2fcf 100644
  #define UPD_PKG "https://betterstremio.github.io/updates/" SB_APP_ID "/%s.json" /* %s: PKG_KIND without its "_" */
  typedef struct {
    char ver[24], url[512], sha[72];
+diff --git a/src/main.c b/src/main.c
+index 733b56c..4f29076 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -254,6 +254,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
+ }
+ #endif
+ #include "core/castlink.h"
++#include "cJSON.h"
+ #include "core/applog.h"
+ #include "core/httpd.h"
+ #include "platform/plat.h"
+@@ -834,6 +835,20 @@ static void crash_stack(void) {
+ int main(int argc, char **argv) {
+   clock_gettime(CLOCK_MONOTONIC, &bootT0);
+   scrollin_launch_params(argc, argv);
++#if SB_WEBOS
++  if (argc > 1 && argv[1]) { /* (local patch) a launcher's params.contentTarget, stremio:///detail/<type>/<id>[/<video>] */
++    cJSON *lp = cJSON_Parse(argv[1]);
++    cJSON *pp = lp ? cJSON_GetObjectItemCaseSensitive(lp, "parameters") : NULL; /* (webOS: {"event":"launch",...,"parameters":{...}}) */
++    const char *ct = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cJSON_IsObject(pp) ? pp : lp, "contentTarget"));
++    if (ct && !strncmp(ct, "stremio:///detail/", 18)) {
++      char l[512];
++      snprintf(l, sizeof l, "origin:///%s", ct + 11);
++      cJSON *fs = cJSON_GetObjectItemCaseSensitive(cJSON_IsObject(pp) ? pp : lp, "fromStart"); /* (Home+ local patch: Play From Beginning) */
++      app_link_resume(l, cJSON_IsTrue(fs) || (cJSON_IsNumber(fs) && fs->valuedouble != 0));
++    }
++    cJSON_Delete(lp);
++  }
++#endif
+   setlocale(LC_NUMERIC, "C");
+ #if SB_PREVIEW
+   signal(SIGABRT, on_alarm);
 diff --git a/src/screens/detail.c b/src/screens/detail.c
 index 9d2d66e..d0017a7 100644
 --- a/src/screens/detail.c

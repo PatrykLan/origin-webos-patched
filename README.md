@@ -23,6 +23,8 @@ What the patch changes:
   TrueHD (converted to Dolby Digital 5.1), last a 5.1 FLAC / PCM / AAC, which the TV decodes and sends on as stereo. A commentary or audio description track (by its name)
   comes after every other track of its language.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
+- Launchers such as Home+: a launch with `contentTarget` (`stremio:///detail/<type>/<id>[/<video>]`) plays the title on from
+  where it stopped when it is in Continue Watching, else opens its page; with `"fromStart": true` it plays from the start.
 
 Dropped as no longer needed (2026-12-28): Dolby Vision profile 8 through the `dv-hls` repacking server and its buffer
 control, and tying LG's audio list to the file's by position without TrueHD / DTS. With DTS Enabler, LG's player shows a
