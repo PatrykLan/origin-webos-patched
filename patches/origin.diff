@@ -601,6 +601,31 @@ index 733b56cf..6dbe15aa 100644
    setlocale(LC_NUMERIC, "C");
  #if SB_PREVIEW
    signal(SIGABRT, on_alarm);
+diff --git a/src/platform/webos/loadjson.h b/src/platform/webos/loadjson.h
+index cf459a3b..38d0e4ad 100644
+--- a/src/platform/webos/loadjson.h
++++ b/src/platform/webos/loadjson.h
+@@ -9,13 +9,18 @@
+ 
+ /* malloc'd, or NULL when memory is short. startOpt is a ready JSON fragment ("" or ends in a comma). */
+ static char *webos_load_json(const char *startOpt, const char *appId, const char *windowId, const char *url) {
+-  size_t cap = 6 * strlen(url) + strlen(startOpt) + strlen(appId) + strlen(windowId) + 256; /* \u00XX: 6 for 1 */
++  size_t cap = 6 * strlen(url) + strlen(startOpt) + strlen(appId) + strlen(windowId) + 352; /* \u00XX: 6 for 1 */
+   char *out = malloc(cap);
+   if (!out)
+     return NULL;
++  /* local patch: LG's player left to itself holds about 2 to 3 s of film, so a debrid server that slows down for a
++     moment, or the first read after a seek, stops the picture (a 4K remux at 57 to 91 Mb/s: 1 to 10 stalls a minute on
++     a C1). With its own buffer control (seconds: start after 4, refill below 2, hold up to 20) the same remuxes played
++     with no stall, after 6 seeks each and with ~280 Mb/s of other downloads alongside. */
+   size_t n = (size_t)snprintf(out, cap,
+                               "{\"payload\":{\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\","
+-                              "\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"",
++                              "\"bufferControl\":{\"userBufferCtrl\":true,\"preBufferTime\":4,"
++                              "\"bufferingMinTime\":2,\"bufferingMaxTime\":20},\"windowId\":\"%s\"}},\"uri\":\"",
+                               startOpt, appId, windowId);
+   for (const unsigned char *p = (const unsigned char *)url; *p; p++) {
+     if (*p == '"' || *p == '\\') {
 diff --git a/src/platform/webos/plat_webos.c b/src/platform/webos/plat_webos.c
 index 665de82a..d48932ee 100644
 --- a/src/platform/webos/plat_webos.c
@@ -1183,3 +1208,22 @@ index 1e5f1985..21213346 100755
  failed=""
  TESTS="$TESTS awayload livetv reviews videos"
  TESTS="$TESTS livewin piptone recentq"
+diff --git a/tests/webos-load/load_test.c b/tests/webos-load/load_test.c
+index bf69401d..98605a54 100644
+--- a/tests/webos-load/load_test.c
++++ b/tests/webos-load/load_test.c
+@@ -35,6 +35,14 @@ static void round_trip(const char *start, const char *url) {
+     CHECK(cJSON_IsString(w) && !strcmp(w->valuestring, "window_id_dummy"), "windowId: %s", out);
+     if (start[0])
+       CHECK(cJSON_GetObjectItemCaseSensitive(o, "transmission") != NULL, "start option lost: %s", out);
++    const cJSON *b = cJSON_GetObjectItemCaseSensitive(o, "bufferControl");
++    const cJSON *bu = cJSON_GetObjectItemCaseSensitive(b, "userBufferCtrl");
++    const cJSON *bp = cJSON_GetObjectItemCaseSensitive(b, "preBufferTime");
++    const cJSON *bn = cJSON_GetObjectItemCaseSensitive(b, "bufferingMinTime");
++    const cJSON *bx = cJSON_GetObjectItemCaseSensitive(b, "bufferingMaxTime");
++    CHECK(cJSON_IsTrue(bu) && cJSON_IsNumber(bp) && bp->valueint == 4 && cJSON_IsNumber(bn) && bn->valueint == 2 &&
++              cJSON_IsNumber(bx) && bx->valueint == 20,
++          "buffer control (4 / 2 / 20 s): %s", out);
+     cJSON_Delete(j);
+   }
+   free(out);

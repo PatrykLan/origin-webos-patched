@@ -22,6 +22,10 @@ What the patch changes:
   Settings > Audio comes first (a rooted TV with DTS Enabler passes it whole over eARC), then a 5.1 / 7.1 E-AC3 or AC3 (it passes as it is), then a stereo track (lossless first), then DTS /
   TrueHD (converted to Dolby Digital 5.1), last a 5.1 FLAC / PCM / AAC, which the TV decodes and sends on as stereo. A commentary or audio description track (by its name)
   comes after every other track of its language.
+- LG's player gets its own buffer control for every stream (start after 4 s of film, refill below 2 s, hold up to 20 s).
+  Left to itself it holds 2 to 3 s, and a debrid server slowing down for a moment, or the first read after a seek,
+  stopped a 4K remux 1 to 10 times a minute on a C1. With it, remuxes at 57 to 91 Mb/s played with no stall, also
+  after seeks and with ~280 Mb/s of other downloads on the same connection.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 - Launchers such as Home+: a launch with `contentTarget` (`stremio:///detail/<type>/<id>[/<video>]`) plays the title on from
   where it stopped when it is in Continue Watching, else opens its page; with `"fromStart": true` it plays from the start.
