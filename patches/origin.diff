@@ -782,7 +782,7 @@ index 9d2d66e7..2cc7c0e9 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 288a971c..9aadb60c 100644
+index 288a971c..61b8d1ac 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
 @@ -763,6 +763,9 @@ int player_open(void) {
@@ -795,7 +795,47 @@ index 288a971c..9aadb60c 100644
  int player_away(void) {
    if (!P.open || P.closing)
      return 0;
-@@ -2376,6 +2379,8 @@ static char artName[256], artPoster[512], artBg[512],
+@@ -983,7 +986,19 @@ static int autoPick, autoTries, autoFromStart; /* autoFromStart: "Watch from the
+ static int one_source(void) { /* a playlist's channel is one address: there is no other to try or to choose */
+   return iptv_is_id(P.id);
+ }
++static int heal_link(double at, const char *why); /* local patch, below on_next_source */
++static int debrid_link(void);
+ static void fail(const char *t) {
++  /* local patch: a debrid link that stopped working (expired, the server's address changed) is asked of the addons
++     again and the same file plays on from the same place, twice per title at most, before anything else is tried */
++  if (!P.failed && !P.isTrailer && t &&
++      ((P.pictured && debrid_link()) || /* (its picture ran: the file and its format are fine, the link is not) */
++       !strcmp(t, T("The connection to the stream dropped")) || !strcmp(t, T("The stream’s server didn’t answer")) ||
++       !strcmp(t, T("The stream’s server can’t find this file")) ||
++       !strcmp(t, T("The stream’s server didn’t send the video")) ||
++       !strcmp(t, T("The stream’s server has a problem"))) &&
++      heal_link(P.pictured ? (P.lastPos > 0 ? P.lastPos : video_time()) : P.startAt, t))
++    return;
+   fprintf(stderr, "[player] %s | %s %s %s\n", t, P.type, P.id, P.vid);
+   P.failed = 1;
+   video_unload();
+@@ -1242,7 +1257,7 @@ static Item lib_item(void) {
+  * runtime is known and is SHORT_CLIP_MIN_RUNTIME_MIN or more (an episode with none of its own is not given the
+  * series'): with no runtime, or a short one, the length played is believed (a real short film, short episodes). A clip
+  * is never saved as progress or as "watched", and it does not start the next episode. */
+-#define SHORT_CLIP_SEC 90
++#define SHORT_CLIP_SEC 180 /* (local patch: 90 upstream; ElfHosted's "Link expired" clip runs 120 s) */
+ #define SHORT_CLIP_MIN_RUNTIME_MIN 10
+ static int runtime_of(const cJSON *o) {
+   const cJSON *rt = o ? cJSON_GetObjectItemCaseSensitive(o, "runtime") : NULL;
+@@ -1265,7 +1280,9 @@ static int meta_runtime_min(void) {
+   return 0;
+ } /* (0: the runtime is not known; an episode with none of its own is not given the series') */
+ static int debrid_link(void) {
+-  return !P.st.p2p && P.st.debridVerified && !strncmp(P.st.url, "http", 4);
++  /* (local patch: also a stream its label calls cached, as Autoplay counts it: AIOStreams sends no behaviorHints.cached,
++     so its stale links' notice clips were taken for the film) */
++  return !P.st.p2p && (P.st.debridVerified || P.st.cache == STREAM_CACHE_READY) && !strncmp(P.st.url, "http", 4);
+ }
+ static int short_clip(void) {
+   double d = dur();
+@@ -2376,6 +2393,8 @@ static char artName[256], artPoster[512], artBg[512],
      artLogo[512]; /* the next play's title and pictures as handed over (a phone's) */
  static SubEntry castSubs[16];
  static int castSubsN = -1; /* the next play's subtitles as a phone sent them (-1: none sent) */
@@ -804,7 +844,7 @@ index 288a971c..9aadb60c 100644
  static void load_ext_subs(int n) {
    if (!P.type[0] || !P.vid[0] || P.isTrailer)
      return;
-@@ -2880,7 +2885,8 @@ static void set_audio(int i, int fileOrd) {
+@@ -2880,7 +2899,8 @@ static void set_audio(int i, int fileOrd) {
  static int aud_kind(const char *codec) { /* the platform's "dts" and Matroska's "A_DTS" */
    char c[32];
    lower(codec, c, sizeof c);
@@ -814,7 +854,7 @@ index 288a971c..9aadb60c 100644
  }
  static int dts_allowed(int kind) { /* (DTS and TrueHD set to Off in Settings > Audio are left to the TV) */
    return kind == 2 ? !best_truehd_mode() : (kind == 1 && best_dts_mode() != 2);
-@@ -2939,29 +2945,65 @@ static void audio_map_languages(AudioTracks *a) {
+@@ -2939,29 +2959,65 @@ static void audio_map_languages(AudioTracks *a) {
    }
  }
  #endif
@@ -892,7 +932,7 @@ index 288a971c..9aadb60c 100644
  }
  static void audio_read(AudioTracks *a) {
    a->nFile = mkv_audio_tracks(mkv, a->file, AUDIO_MAX);
-@@ -3023,6 +3065,12 @@ static void audio_read(AudioTracks *a) {
+@@ -3023,6 +3079,12 @@ static void audio_read(AudioTracks *a) {
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
      audiolang_for(P.type, P.id, P.langPri, P.langFb);
@@ -905,7 +945,7 @@ index 288a971c..9aadb60c 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -3052,12 +3100,38 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
+@@ -3052,12 +3114,38 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
        return 2 * (4 - k) + def;
    return def;
  }
@@ -945,7 +985,7 @@ index 288a971c..9aadb60c 100644
      if (rank > score) {
        score = rank;
        pick = i;
-@@ -3719,7 +3793,7 @@ static void log_play_path(void) {
+@@ -3719,7 +3807,7 @@ static void log_play_path(void) {
    }
    const char *snd = P.dts.conv == 2
                          ? (P.dts.copyA ? "copied into the local stream" : "converted to Dolby Digital by Origin")
@@ -954,7 +994,7 @@ index 288a971c..9aadb60c 100644
    const char *pic = P.dts.conv == 2 ? (P.dts.dv == 7   ? "Dolby Vision 7 rewritten as 8.1 by Origin"
                                         : P.dts.dv == 5 ? "Dolby Vision 5 by Origin"
                                                         : "copied by Origin")
-@@ -8023,7 +8097,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
+@@ -8023,7 +8111,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
    if (r && !kids_restricted() && !live_channel())
      set_status(r->sum);
    Stream c = *s;
@@ -964,7 +1004,71 @@ index 288a971c..9aadb60c 100644
    if (partyapp_active()) {
      PartyMedia media;
      char key[PARTY_KEY];
-@@ -8263,9 +8338,15 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
+@@ -8235,6 +8324,63 @@ static void on_next_source(const Stream *s, const BestRate *r, void *ud) {
+   autoTries = autoFromStart = 0;
+   play_stream(&c, P.vid, place_now());
+ }
++/* local patch: a fresh link for the stream that stopped. The addons are asked again (their answer is not taken from
++   the cache) and the same file is preferred, by its name and size; another source only when it is gone */
++static int healN;
++static char healKey[200], healFile[512];
++static double healSize;
++static double healAt, healT; /* healT: when the last fresh link was asked (now_) */
++static int heal_prefer(const Stream *s) {
++  return healFile[0] && !strcmp(s->filename, healFile) && (!healSize || !s->size || s->size == healSize);
++}
++static void on_heal_done(const Stream *s, const BestRate *r, void *ud) {
++  (void)r;
++  if (!P.open || P.closing || (unsigned)(uintptr_t)ud != bestSess)
++    return;
++  bestTok = 0;
++  if (!s) {
++    fprintf(stderr, "[player] fresh link: no source came back\n");
++    fail(T("Could not play"));
++    return;
++  }
++  fprintf(stderr, "[player] fresh link: %s, on from %.0f s\n", heal_prefer(s) ? "the same file" : "another source",
++          healAt);
++  toast(T("Got a fresh link: playing on"), 3000, NULL);
++  Stream c = *s;
++  autoPick = 1;
++  autoTries = autoFromStart = 0;
++  play_stream(&c, P.vid, healAt);
++}
++static int heal_link(double at, const char *why) {
++  if (P.isTrailer || P.isP2p || P.downloadKey || live_channel() || one_source() || !strcmp(P.type, "other") ||
++      strncmp(P.st.url, "http", 4) || strstr(P.st.url, "://127.0.0.1:"))
++    return 0;
++  char k[200];
++  snprintf(k, sizeof k, "%s|%s", P.id, P.vid);
++  if (strcmp(k, healKey) || now_() - healT > 1800) { /* (another title, or half an hour of playing since) */
++    snprintf(healKey, sizeof healKey, "%s", k);
++    healN = 0;
++  }
++  healT = now_();
++  if (healN >= 2)
++    return 0;
++  healN++;
++  fprintf(stderr, "[player] %s: asking the addons for a fresh link (%d of 2)\n", why, healN);
++  snprintf(healFile, sizeof healFile, "%s", P.st.filename);
++  healSize = P.st.size;
++  healAt = resume_sane(at) ? at : 0;
++  sb_forget_stream(P.id, P.vid);
++  streams_invalidate_cache();
++  video_unload();
++  P.failed = 0;
++  set_status(T("Getting a fresh link…"));
++  if (bestTok)
++    best_choose_cancel(bestTok);
++  bestSess++;
++  bestTok = best_choose_ex(P.type, P.vid, best_runtime(P.meta), on_best_status, on_heal_done,
++                           (void *)(uintptr_t)bestSess, heal_prefer, kids_active());
++  return 1;
++}
+ static void next_source(void) {
+   if (!next_source_ok() || (bestTok && nsrcSess == bestSess))
+     return; /* (pressed again while it looks: once is enough) */
+@@ -8263,9 +8409,15 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
      return;
    if (sb_live_play(type, id, vid))
      best_pass_clear(); /* a channel picked again is tried again, with Channel + / - too: it often has one source */
@@ -980,7 +1084,7 @@ index 288a971c..9aadb60c 100644
  /* Kids mode's way in: the title as the service that rated it names it (kids_playable has the rest) */
  void player_choose_restricted(const char *type, const char *id, const char *vid, const char *title) {
    snprintf(kidsTitle, sizeof kidsTitle, "%s", title ? title : "");
-@@ -8820,8 +8901,8 @@ static void info_update(void) {
+@@ -8820,8 +8972,8 @@ static void info_update(void) {
      return;
    }
    char key[256];
@@ -991,7 +1095,7 @@ index 288a971c..9aadb60c 100644
    if (!strcmp(key, P.infoKey))
      return;
    int first = !P.infoKey[0];
-@@ -8836,10 +8917,6 @@ static void info_update(void) {
+@@ -8836,10 +8988,6 @@ static void info_update(void) {
      snprintf(chs, sizeof chs, "%s", sp + 1);
      *sp = 0;
    }
@@ -1002,7 +1106,7 @@ index 288a971c..9aadb60c 100644
    char aud[96] = "";
    {
      AudioTracks tracks;
-@@ -8849,6 +8926,29 @@ static void info_update(void) {
+@@ -8849,6 +8997,29 @@ static void info_update(void) {
        const MkvAudio *track = &tracks.file[id - FILE_AUDIO_ID];
        const char *ln = lang_name(track->lang);
        snprintf(aud, sizeof aud, "%s", *ln ? ln : track->lang);
@@ -1032,7 +1136,7 @@ index 288a971c..9aadb60c 100644
      } else if (!tracks.nFile) {
        for (int i = 0; i < tracks.nNative; i++)
          if (tracks.native[i].idx == id) {
-@@ -8861,6 +8961,10 @@ static void info_update(void) {
+@@ -8861,6 +9032,10 @@ static void info_update(void) {
      size_t l = strlen(aud);
      snprintf(aud + l, sizeof aud - l, "%s%s", l ? " " : "", chs);
    }
@@ -1043,7 +1147,7 @@ index 288a971c..9aadb60c 100644
    char sub[140] = "";
    if (!strncmp(P.curSub, "emb:", 4)) {
      int nn = atoi(P.curSub + 4);
-@@ -9467,6 +9571,7 @@ void player_tick(float dt) {
+@@ -9467,11 +9642,16 @@ void player_tick(float dt) {
    VidState vs = video_state();
    if (P.started && !P.failed && !P.pictured && video_live()) {
      P.pictured = 1;
@@ -1051,6 +1155,15 @@ index 288a971c..9aadb60c 100644
      autoFromStart = 0; /* (it began from the start: a later retry resumes from where it got to) */
      if (!P.isTrailer && strcmp(P.type, "other"))
        sb_remember_stream(P.id, P.vid, &P.st); /* only a stream that played is Resume's (the P2P one itself, resolved
+                                                  again next time) */
+   }
++  /* local patch: a notice clip ("link expired") instead of the film: a fresh link at once, not after the clip ends */
++  if (P.started && P.pictured && !P.failed && short_clip() &&
++      heal_link(P.startAt, "a short notice clip instead of the title"))
++    return;
+   if (P.started && now_() - P.posTick >= 1.0) {
+     P.posTick = now_();
+     double t = video_time(), b = video_buffered_end();
 diff --git a/src/screens/player.h b/src/screens/player.h
 index 64311afd..fd379b7b 100644
 --- a/src/screens/player.h

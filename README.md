@@ -26,6 +26,11 @@ What the patch changes:
   Left to itself it holds 2 to 3 s, and a debrid server slowing down for a moment, or the first read after a seek,
   stopped a 4K remux 1 to 10 times a minute on a C1. With it, remuxes at 57 to 91 Mb/s played with no stall, also
   after seeks and with ~280 Mb/s of other downloads on the same connection.
+- A debrid link that dies during a film (expired, the server drops it, or it starts serving a short "link expired"
+  clip) is fetched again: the addons are asked for the same file once more and the film goes on from where it was,
+  with a "Got a fresh link" note. At most 2 tries per title within 30 minutes, then the usual error. A notice clip is
+  now anything under 180 s (ElfHosted's runs 120 s), and a link the addon lists as cached counts as debrid even
+  without `behaviorHints.cached`, as with AIOStreams.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 - Launchers such as Home+: a launch with `contentTarget` (`stremio:///detail/<type>/<id>[/<video>]`) plays the title on from
   where it stopped when it is in Continue Watching, else opens its page; with `"fromStart": true` it plays from the start.
