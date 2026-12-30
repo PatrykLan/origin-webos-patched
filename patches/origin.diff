@@ -1,5 +1,5 @@
 diff --git a/src/core/app.c b/src/core/app.c
-index 7f78773..466ee28 100644
+index 7f78773c..1ec4d965 100644
 --- a/src/core/app.c
 +++ b/src/core/app.c
 @@ -1,5 +1,6 @@
@@ -9,7 +9,7 @@ index 7f78773..466ee28 100644
  #include "platform/plat.h"
  #include "core/bgtrailer.h"
  #include "core/trailer.h"
-@@ -1936,13 +1937,27 @@ void app_open_external(const char *url, const char *name) {
+@@ -1936,22 +1937,55 @@ void app_open_external(const char *url, const char *name) {
  }
  static SDL_SpinLock linkLock;
  static char linkPending[512];
@@ -35,13 +35,48 @@ index 7f78773..466ee28 100644
 +  fprintf(stderr, "[link] from a launcher%s\n", fromStart ? ", from the start" : "");
 +}
  #if !SB_WINDOWED
- /* the title of an origin://detail/<type>/<id> link: 1 its film is open, 0 another's is, -1 the link names no title */
- static int link_is_open(const char *u) {
-@@ -1963,8 +1978,10 @@ void app_link_tick(void) {
+-/* the title of an origin://detail/<type>/<id> link: 1 its film is open, 0 another's is, -1 the link names no title */
+-static int link_is_open(const char *u) {
++/* the title of an origin://detail/<type>/<id>[/<video id>] link: 1 its film is open, 0 another's is, -1 the link names
++   no title. A launcher's link (play) names a video: another episode of the open series, or the start asked for (2),
++   is 0 too, so the film closes and the link plays */
++static int link_is_open(const char *u, int play) {
+   const char *p = strstr(u, "/detail/"), *id = p ? strchr(p + 8, '/') : NULL;
+-  char t[64];
++  char t[64], v[128];
+   if (!id || !strcspn(id + 1, "/?#"))
+     return -1;
+-  snprintf(t, sizeof t, "%.*s", (int)strcspn(id + 1, "/?#"), id + 1);
+-  return player_is(t);
++  int n = (int)strcspn(id + 1, "/?#");
++  snprintf(t, sizeof t, "%.*s", n, id + 1);
++  if (!play)
++    return player_is(t);
++  if (play == 2)
++    return 0;
++  const char *vs = id[1 + n] == '/' ? id + 2 + n : "";
++  size_t k = 0;
++  for (; *vs && !strchr("?#", *vs) && k + 1 < sizeof v; vs++) { /* (%-escapes undone: tt0903747%3A2%3A5) */
++    char c = *vs;
++    if (c == '%' && isxdigit((unsigned char)vs[1]) && isxdigit((unsigned char)vs[2])) {
++      char h[3] = { vs[1], vs[2], 0 };
++      c = (char)strtol(h, NULL, 16);
++      vs += 2;
++    }
++    v[k++] = c;
++  }
++  v[k] = 0;
++  return *v ? player_is_video(t, v) : player_is(t);
+ }
+ #endif
+ void app_link_tick(void) {
+@@ -1962,9 +1996,11 @@ void app_link_tick(void) {
+   if (player_open()) { /* a film left open: it stays when the link names it, and closes for another title */
      SDL_AtomicLock(&linkLock);
      snprintf(u, sizeof u, "%s", linkPending);
-     int same = *u ? link_is_open(u) : -1;
+-    int same = *u ? link_is_open(u) : -1;
 -    if (*u && same)
++    int same = *u ? link_is_open(u, linkPlay) : -1;
 +    if (*u && same) {
        linkPending[0] = 0; /* (nothing to open, or a broken link: any app can send one, the film goes on) */
 +      linkPlay = 0;
@@ -49,7 +84,7 @@ index 7f78773..466ee28 100644
      SDL_AtomicUnlock(&linkLock);
      if (!same)
        player_close();
-@@ -1974,6 +1991,8 @@ void app_link_tick(void) {
+@@ -1974,6 +2010,8 @@ void app_link_tick(void) {
    SDL_AtomicLock(&linkLock);
    snprintf(u, sizeof u, "%s", linkPending);
    linkPending[0] = 0;
@@ -58,7 +93,7 @@ index 7f78773..466ee28 100644
    SDL_AtomicUnlock(&linkLock);
    if (!u[0] || player_open())
      return;
-@@ -2006,6 +2025,17 @@ void app_link_tick(void) {
+@@ -2006,6 +2044,17 @@ void app_link_tick(void) {
    }
    t[n] = 0;
    ok = ok && parts >= 1 && t[n - 1] != '/' && (!*p || *p == '?' || *p == '#'); /* (a type and an id, nothing cut off) */
@@ -77,7 +112,7 @@ index 7f78773..466ee28 100644
    if (ok)
      app_open_external(t, "");
 diff --git a/src/core/app.h b/src/core/app.h
-index 0db9092..b367b66 100644
+index 0db90929..b367b667 100644
 --- a/src/core/app.h
 +++ b/src/core/app.h
 @@ -110,6 +110,9 @@ void app_open_external(
@@ -91,7 +126,7 @@ index 0db9092..b367b66 100644
  void app_refresh_boards(void); /* the library changed: the boards rebuild */
  void app_cw_stale(void); /* Up next changed: Continue Watching is built again where it shows */
 diff --git a/src/core/castlink.c b/src/core/castlink.c
-index d5c9d09..c1e83b4 100644
+index d5c9d090..c1e83b42 100644
 --- a/src/core/castlink.c
 +++ b/src/core/castlink.c
 @@ -48,8 +48,17 @@ static void on_play(const CastPlay *p) {
@@ -115,7 +150,7 @@ index d5c9d09..c1e83b4 100644
  static void on_cmd(int cmd, double pos) {
 diff --git a/src/core/launchlink.h b/src/core/launchlink.h
 new file mode 100644
-index 0000000..074d2b8
+index 00000000..074d2b81
 --- /dev/null
 +++ b/src/core/launchlink.h
 @@ -0,0 +1,30 @@
@@ -150,7 +185,7 @@ index 0000000..074d2b8
 +}
 +#endif
 diff --git a/src/core/mkvsubs.c b/src/core/mkvsubs.c
-index 0250798..b72804e 100644
+index 02507980..b72804e6 100644
 --- a/src/core/mkvsubs.c
 +++ b/src/core/mkvsubs.c
 @@ -219,6 +219,7 @@ typedef struct {
@@ -440,7 +475,7 @@ index 0250798..b72804e 100644
      }
    unlock(s);
 diff --git a/src/core/mkvsubs.h b/src/core/mkvsubs.h
-index daaf3da..abdbb31 100644
+index daaf3da9..abdbb313 100644
 --- a/src/core/mkvsubs.h
 +++ b/src/core/mkvsubs.h
 @@ -31,6 +31,7 @@ typedef struct {
@@ -461,7 +496,7 @@ index daaf3da..abdbb31 100644
  int mkv_tracks(MkvSession *s, MkvTrack *out, int max);
  int mkv_audio_tracks(MkvSession *s, MkvAudio *out,
 diff --git a/src/core/recs.c b/src/core/recs.c
-index ce89bb6..e7127b4 100644
+index ce89bb6f..e7127b40 100644
 --- a/src/core/recs.c
 +++ b/src/core/recs.c
 @@ -20,7 +20,7 @@
@@ -474,7 +509,7 @@ index ce89bb6..e7127b4 100644
  #define RESULT_AGE (12 * 3600)
  #define INFLIGHT \
 diff --git a/src/core/stremio.c b/src/core/stremio.c
-index 86046f7..070df33 100644
+index 86046f7d..070df33c 100644
 --- a/src/core/stremio.c
 +++ b/src/core/stremio.c
 @@ -1865,6 +1865,40 @@ int sb_video_search_available(void) {
@@ -519,7 +554,7 @@ index 86046f7..070df33 100644
  /* The picture sizes asked for: the big ones where the device can afford them. A desktop always (its screen is bigger
     and finer than a TV's share of it); a webOS TV with the memory the Home billboard asks for (board.c bill_hi: over 2.5
 diff --git a/src/core/stremio.h b/src/core/stremio.h
-index aa9e2a0..971457a 100644
+index aa9e2a0c..971457a8 100644
 --- a/src/core/stremio.h
 +++ b/src/core/stremio.h
 @@ -337,4 +337,5 @@ int sb_stream_subs(const Stream *s, SubEntry **out);
@@ -529,7 +564,7 @@ index aa9e2a0..971457a 100644
 +int sb_tvdb_ep_upgrade(const char *thumb, const char *vid, const char *imdb, int season, int episode, int imdbSe, int imdbEp, const char *size, char *out, size_t cap);
  #endif
 diff --git a/src/core/update.c b/src/core/update.c
-index e0d7253..0ae2fcf 100644
+index e0d72536..0ae2fcf7 100644
 --- a/src/core/update.c
 +++ b/src/core/update.c
 @@ -40,15 +40,15 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
@@ -552,7 +587,7 @@ index e0d7253..0ae2fcf 100644
  typedef struct {
    char ver[24], url[512], sha[72];
 diff --git a/src/main.c b/src/main.c
-index 733b56c..6dbe15a 100644
+index 733b56cf..6dbe15aa 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -834,6 +834,10 @@ static void crash_stack(void) {
@@ -567,7 +602,7 @@ index 733b56c..6dbe15a 100644
  #if SB_PREVIEW
    signal(SIGABRT, on_alarm);
 diff --git a/src/platform/webos/plat_webos.c b/src/platform/webos/plat_webos.c
-index 665de82..a033571 100644
+index 665de82a..d48932ee 100644
 --- a/src/platform/webos/plat_webos.c
 +++ b/src/platform/webos/plat_webos.c
 @@ -4,6 +4,7 @@
@@ -578,7 +613,7 @@ index 665de82..a033571 100644
  #include "cJSON.h"
  #include <SDL2/SDL_webOS.h>
  #include <stdio.h>
-@@ -66,6 +67,51 @@ static int writable_dir(const char *d) {
+@@ -66,6 +67,73 @@ static int writable_dir(const char *d) {
    unlink(p);
    return 1;
  }
@@ -596,10 +631,19 @@ index 665de82..a033571 100644
 +  fprintf(stderr, "[life] close: the quit took over 5 s, leaving now\n");
 +  _exit(0);
 +}
++static int regState; /* SAM's answer to our registerApp: 0 none yet, 1 taken, -1 refused */
++static unsigned long regSub;
 +static void on_app_event(const char *payload, void *ud) {
 +  (void)ud;
 +  cJSON *j = payload ? cJSON_Parse(payload) : NULL;
 +  const char *ev = j ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "event")) : NULL;
++  if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "returnValue"))) {
++    const char *e = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "errorText"));
++    fprintf(stderr, "[life] SAM refused registerApp%s%s%s\n", e ? " (" : "", e ? e : "",
++            regState > 0 ? "): relaunch and close are no longer handled" : e ? ")" : "");
++    regState = -1;
++  } else if (!regState)
++    regState = 1;
 +  if (ev && !strcmp(ev, "relaunch")) {
 +    fprintf(stderr, "[life] relaunched\n");
 +    if (mainWin)
@@ -622,15 +666,28 @@ index 665de82..a033571 100644
 +    return;
 +  char p[300];
 +  snprintf(p, sizeof p, "{\"id\":\"%s\"}", appId);
-+  int on = plat_luna_subscribe("luna://com.webos.applicationManager/registerApp", p, on_app_event, NULL) != 0;
++  regSub = plat_luna_subscribe("luna://com.webos.applicationManager/registerApp", p, on_app_event, NULL);
++  /* SDL's own is turned off only once SAM has taken ours: its first answer is waited for here, before SDL_Init
++     (a few ms on a C1; at most 1 s). Refused or silent: ours is dropped and SDL registers as it always did */
++  for (int ms = 0; regSub && !regState && ms < 1000; ms += 10) {
++    plat_luna_pump();
++    if (!regState)
++      usleep(10000);
++  }
++  int on = regSub && regState > 0;
 +  if (on)
 +    SDL_SetHint("SDL_HINT_WEBOS_REGISTER_APP", "1"); /* (LG's SDL then leaves registerApp to the app) */
-+  fprintf(stderr, "[life] SAM registerApp: %s\n", on ? "the app's own (launcher links on relaunch)" : "left to SDL");
++  else if (regSub) {
++    plat_luna_cancel(regSub);
++    regSub = 0;
++  }
++  fprintf(stderr, "[life] SAM registerApp: %s\n",
++          on ? "the app's own (launcher links on relaunch)" : regState < 0 ? "refused, left to SDL" : "left to SDL");
 +}
  void plat_pre_init(const char *appId) {
    {
      char lp[256];
-@@ -149,6 +195,7 @@ void plat_pre_init(const char *appId) {
+@@ -149,6 +217,7 @@ void plat_pre_init(const char *appId) {
      }
    }
    snprintf(devName, sizeof devName, "LG webOS %s", rel);
@@ -638,7 +695,7 @@ index 665de82..a033571 100644
  }
  /* Settings > Language "Auto": the TV's UI language, from its settings service, as the system apps read it. The call
     runs on a worker of its own, started with the window (plat_post_window), so it overlaps the rest of the start-up;
-@@ -238,7 +285,7 @@ int plat_take_locale_change(void) {
+@@ -238,7 +307,7 @@ int plat_take_locale_change(void) {
    return pending;
  }
  void plat_post_window(SDL_Window *w) {
@@ -648,23 +705,25 @@ index 665de82..a033571 100644
                                        "{\"subscribe\":true}", on_foreground, NULL) != 0;
    fprintf(stderr, "[life] SAM foreground subscription: %s\n", foregroundSub ? "on" : "unavailable");
 diff --git a/src/screens/detail.c b/src/screens/detail.c
-index 9d2d66e..d0017a7 100644
+index 9d2d66e7..2cc7c0e9 100644
 --- a/src/screens/detail.c
 +++ b/src/screens/detail.c
-@@ -1028,6 +1028,7 @@ typedef struct {
+@@ -1028,6 +1028,8 @@ typedef struct {
    float tagW;
    const char *ov;
    char rel[64], src[512], tag[96], title[300], info[160], ovb[300];
 +  char alt[512]; /* local patch: the addon's own still, when src was swapped for TMDB's */
++  int altOnly;    /* TMDB's still failed once (none, a timeout, 5xx): alt from then on, not asked for again */
  } EpRec;
  static struct {
    int ok;
-@@ -1190,7 +1191,12 @@ static void ep_make(EpRec *r, int i) {
+@@ -1190,7 +1192,13 @@ static void ep_make(EpRec *r, int i) {
    int season = (int)js_num(v, "season", -1);
    r->src[0] = 0;
    const char *th = js_str(v, "thumbnail", NULL);
 -  if (th && *th)
 +  r->alt[0] = 0;
++  r->altOnly = 0;
 +  if (sb_tvdb_ep_upgrade(th, js_str(v, "id", ""), js_str(D.meta, "imdb_id", NULL), season, r->epNum,
 +                         (int)js_numstr(v, "imdbSeason", -1), (int)js_numstr(v, "imdbEpisode", -1), "w780", r->src,
 +                         sizeof r->src))
@@ -673,11 +732,23 @@ index 9d2d66e..d0017a7 100644
      snprintf(r->src, sizeof r->src, "%s", th);
    else if (sb_is_imdb(ID()) && season >= 0)
      snprintf(r->src, sizeof r->src, "https://episodes.metahub.space/%s/%d/%d/w780.jpg", ID(), season, r->epNum);
-@@ -2268,6 +2274,11 @@ static void draw_ep(int i, float x, float y, int ovMax) {
+@@ -2259,15 +2267,21 @@ static void film_hint(void) {
+   gfx_opacity_pop();
+ }
+ static void draw_ep(int i, float x, float y, int ovMax) {
+-  const EpRec *r = ep_rec(i);
++  EpRec *r = (EpRec *)ep_rec(i);
+   if (!r)
+     return;
+   int unrel = r->unrel, w = r->w;
+-  const char *src = r->src;
++  const char *src = r->altOnly ? r->alt : r->src;
+   float TW = 589, TH = 331;
    /* stills cut to the card with their corners once (the plain image program draws them) */
    GLuint t = src[0] ? img_get_shaped(src, (int)TW, (int)TH, 18, 1) : 0;
    int fb = !src[0] || img_shaped_failed(src, (int)TW, (int)TH, 18, 1);
-+  if (fb && r->alt[0]) { /* local patch: TMDB had no still: the addon's own */
++  if (fb && !r->altOnly && r->alt[0]) { /* local patch: TMDB had no still: the addon's own, for good */
++    r->altOnly = 1;
 +    src = r->alt;
 +    t = img_get_shaped(src, (int)TW, (int)TH, 18, 1);
 +    fb = img_shaped_failed(src, (int)TW, (int)TH, 18, 1);
@@ -686,10 +757,20 @@ index 9d2d66e..d0017a7 100644
      t = 0;
    float tf = t ? gfx_tex_fade(t) : 0, shade = 1;
 diff --git a/src/screens/player.c b/src/screens/player.c
-index 288a971..c2a4cf4 100644
+index 288a971c..9aadb60c 100644
 --- a/src/screens/player.c
 +++ b/src/screens/player.c
-@@ -2376,6 +2376,8 @@ static char artName[256], artPoster[512], artBg[512],
+@@ -763,6 +763,9 @@ int player_open(void) {
+ int player_is(const char *id) {
+   return P.open && !P.closing && !P.isTrailer && !strcmp(P.id, id);
+ }
++int player_is_video(const char *id, const char *vid) {
++  return player_is(id) && !strcmp(P.vid[0] ? P.vid : P.id, vid && *vid ? vid : id);
++}
+ int player_away(void) {
+   if (!P.open || P.closing)
+     return 0;
+@@ -2376,6 +2379,8 @@ static char artName[256], artPoster[512], artBg[512],
      artLogo[512]; /* the next play's title and pictures as handed over (a phone's) */
  static SubEntry castSubs[16];
  static int castSubsN = -1; /* the next play's subtitles as a phone sent them (-1: none sent) */
@@ -698,7 +779,7 @@ index 288a971..c2a4cf4 100644
  static void load_ext_subs(int n) {
    if (!P.type[0] || !P.vid[0] || P.isTrailer)
      return;
-@@ -2880,7 +2882,8 @@ static void set_audio(int i, int fileOrd) {
+@@ -2880,7 +2885,8 @@ static void set_audio(int i, int fileOrd) {
  static int aud_kind(const char *codec) { /* the platform's "dts" and Matroska's "A_DTS" */
    char c[32];
    lower(codec, c, sizeof c);
@@ -708,7 +789,7 @@ index 288a971..c2a4cf4 100644
  }
  static int dts_allowed(int kind) { /* (DTS and TrueHD set to Off in Settings > Audio are left to the TV) */
    return kind == 2 ? !best_truehd_mode() : (kind == 1 && best_dts_mode() != 2);
-@@ -2939,29 +2942,65 @@ static void audio_map_languages(AudioTracks *a) {
+@@ -2939,29 +2945,65 @@ static void audio_map_languages(AudioTracks *a) {
    }
  }
  #endif
@@ -786,7 +867,7 @@ index 288a971..c2a4cf4 100644
  }
  static void audio_read(AudioTracks *a) {
    a->nFile = mkv_audio_tracks(mkv, a->file, AUDIO_MAX);
-@@ -3023,6 +3062,12 @@ static void audio_read(AudioTracks *a) {
+@@ -3023,6 +3065,12 @@ static void audio_read(AudioTracks *a) {
  static int want_order(const char *out[4]) {
    if (!P.langsSet) {
      audiolang_for(P.type, P.id, P.langPri, P.langFb);
@@ -799,7 +880,7 @@ index 288a971..c2a4cf4 100644
      P.langsSet = 1;
    }
    int n = 0;
-@@ -3052,12 +3097,38 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
+@@ -3052,12 +3100,38 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
        return 2 * (4 - k) + def;
    return def;
  }
@@ -839,7 +920,7 @@ index 288a971..c2a4cf4 100644
      if (rank > score) {
        score = rank;
        pick = i;
-@@ -3719,7 +3790,7 @@ static void log_play_path(void) {
+@@ -3719,7 +3793,7 @@ static void log_play_path(void) {
    }
    const char *snd = P.dts.conv == 2
                          ? (P.dts.copyA ? "copied into the local stream" : "converted to Dolby Digital by Origin")
@@ -848,7 +929,7 @@ index 288a971..c2a4cf4 100644
    const char *pic = P.dts.conv == 2 ? (P.dts.dv == 7   ? "Dolby Vision 7 rewritten as 8.1 by Origin"
                                         : P.dts.dv == 5 ? "Dolby Vision 5 by Origin"
                                                         : "copied by Origin")
-@@ -8023,7 +8094,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
+@@ -8023,7 +8097,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
    if (r && !kids_restricted() && !live_channel())
      set_status(r->sum);
    Stream c = *s;
@@ -858,7 +939,7 @@ index 288a971..c2a4cf4 100644
    if (partyapp_active()) {
      PartyMedia media;
      char key[PARTY_KEY];
-@@ -8263,9 +8335,15 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
+@@ -8263,9 +8338,15 @@ void player_choose_best(const char *type, const char *id, const char *vid) {
      return;
    if (sb_live_play(type, id, vid))
      best_pass_clear(); /* a channel picked again is tried again, with Channel + / - too: it often has one source */
@@ -874,7 +955,7 @@ index 288a971..c2a4cf4 100644
  /* Kids mode's way in: the title as the service that rated it names it (kids_playable has the rest) */
  void player_choose_restricted(const char *type, const char *id, const char *vid, const char *title) {
    snprintf(kidsTitle, sizeof kidsTitle, "%s", title ? title : "");
-@@ -8820,8 +8898,8 @@ static void info_update(void) {
+@@ -8820,8 +8901,8 @@ static void info_update(void) {
      return;
    }
    char key[256];
@@ -885,7 +966,7 @@ index 288a971..c2a4cf4 100644
    if (!strcmp(key, P.infoKey))
      return;
    int first = !P.infoKey[0];
-@@ -8836,10 +8914,6 @@ static void info_update(void) {
+@@ -8836,10 +8917,6 @@ static void info_update(void) {
      snprintf(chs, sizeof chs, "%s", sp + 1);
      *sp = 0;
    }
@@ -896,7 +977,7 @@ index 288a971..c2a4cf4 100644
    char aud[96] = "";
    {
      AudioTracks tracks;
-@@ -8849,6 +8923,29 @@ static void info_update(void) {
+@@ -8849,6 +8926,29 @@ static void info_update(void) {
        const MkvAudio *track = &tracks.file[id - FILE_AUDIO_ID];
        const char *ln = lang_name(track->lang);
        snprintf(aud, sizeof aud, "%s", *ln ? ln : track->lang);
@@ -926,7 +1007,7 @@ index 288a971..c2a4cf4 100644
      } else if (!tracks.nFile) {
        for (int i = 0; i < tracks.nNative; i++)
          if (tracks.native[i].idx == id) {
-@@ -8861,6 +8958,10 @@ static void info_update(void) {
+@@ -8861,6 +8961,10 @@ static void info_update(void) {
      size_t l = strlen(aud);
      snprintf(aud + l, sizeof aud - l, "%s%s", l ? " " : "", chs);
    }
@@ -937,7 +1018,7 @@ index 288a971..c2a4cf4 100644
    char sub[140] = "";
    if (!strncmp(P.curSub, "emb:", 4)) {
      int nn = atoi(P.curSub + 4);
-@@ -9467,6 +9568,7 @@ void player_tick(float dt) {
+@@ -9467,6 +9571,7 @@ void player_tick(float dt) {
    VidState vs = video_state();
    if (P.started && !P.failed && !P.pictured && video_live()) {
      P.pictured = 1;
@@ -946,11 +1027,14 @@ index 288a971..c2a4cf4 100644
      if (!P.isTrailer && strcmp(P.type, "other"))
        sb_remember_stream(P.id, P.vid, &P.st); /* only a stream that played is Resume's (the P2P one itself, resolved
 diff --git a/src/screens/player.h b/src/screens/player.h
-index 64311af..62c0652 100644
+index 64311afd..fd379b7b 100644
 --- a/src/screens/player.h
 +++ b/src/screens/player.h
-@@ -27,6 +27,8 @@ int player_waiting(void);
+@@ -25,8 +25,11 @@ void player_fail(const char *text);
+ void player_close(void);
+ int player_waiting(void);
  int player_is(const char *id); /* that title's film is open (not on its way out) */
++int player_is_video(const char *id, const char *vid); /* and that video of it (vid empty: the title's own) */
  /* "Play the best stream automatically": the title art and the wait line at once, Back cancels, the pick plays */
  void player_choose_best(const char *type, const char *id, const char *vid);
 +/* local patch: the same, from a place in seconds (a phone casting: where it was; 0: as player_choose_best) */
@@ -959,7 +1043,7 @@ index 64311af..62c0652 100644
  void player_shuffle_episodes(const char *type, const char *id, const cJSON *videos);
  int player_open(void);
 diff --git a/src/screens/revpanel.c b/src/screens/revpanel.c
-index 82ec301..bd5cf81 100644
+index 82ec301a..bd5cf81f 100644
 --- a/src/screens/revpanel.c
 +++ b/src/screens/revpanel.c
 @@ -80,7 +80,7 @@ static struct {
@@ -995,7 +1079,7 @@ index 82ec301..bd5cf81 100644
      else if (R.still[0]) {
        float asp;
 diff --git a/src/screens/similar.c b/src/screens/similar.c
-index f45dd25..8a8c407 100644
+index f45dd25f..8a8c407e 100644
 --- a/src/screens/similar.c
 +++ b/src/screens/similar.c
 @@ -463,7 +463,7 @@ static void tm_publish(void) {
@@ -1009,7 +1093,7 @@ index f45dd25..8a8c407 100644
      else
 diff --git a/tests/launchlink/launchlink_test.c b/tests/launchlink/launchlink_test.c
 new file mode 100644
-index 0000000..eb65292
+index 00000000..eb652922
 --- /dev/null
 +++ b/tests/launchlink/launchlink_test.c
 @@ -0,0 +1,59 @@
@@ -1074,7 +1158,7 @@ index 0000000..eb65292
 +}
 diff --git a/tests/launchlink/run.sh b/tests/launchlink/run.sh
 new file mode 100755
-index 0000000..4791483
+index 00000000..4791483a
 --- /dev/null
 +++ b/tests/launchlink/run.sh
 @@ -0,0 +1,8 @@
@@ -1087,7 +1171,7 @@ index 0000000..4791483
 +  -o "$OUT/launchlink_test"
 +"$OUT/launchlink_test" && echo "all passed"
 diff --git a/tests/run-all.sh b/tests/run-all.sh
-index 1e5f198..2121334 100755
+index 1e5f1985..21213346 100755
 --- a/tests/run-all.sh
 +++ b/tests/run-all.sh
 @@ -6,7 +6,7 @@
