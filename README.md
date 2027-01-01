@@ -27,6 +27,12 @@ What the patch changes:
   Left to itself it holds 2 to 3 s, and a debrid server slowing down for a moment, or the first read after a seek,
   stopped a 4K remux 1 to 10 times a minute on a C1. With it, remuxes at 57 to 91 Mb/s played with no stall, also
   after seeks and with ~280 Mb/s of other downloads on the same connection.
+- A large file (4 GiB or more) played through the app's connection ("Open streams with the app's connection") is read
+  on several connections: ranges fetched side by side, sent to the player in order, up to 12 x 8 MiB ahead. It starts
+  on 2 connections and adds one, up to 4, when the player waited for the server (`core/hpar.h`). At a busy hour a debrid
+  server held one connection at 42 to 54 Mb/s, under what a remux plays at (about 75), while 4 connections got nearly
+  3 times one. Upstream reads on several connections only in the DTS converter (#227). Tested with a Pi proxy capping
+  each connection at 25 and 40 Mb/s: an 85 Mb/s remux played with no stall, also after seeks.
 - A debrid link that dies during a film (expired, the server drops it, or it starts serving a short "link expired"
   clip) is fetched again: the addons are asked for the same file once more and the film goes on from where it was,
   with a "Got a fresh link" note. At most 2 tries per title within 30 minutes, then the usual error (upstream's own

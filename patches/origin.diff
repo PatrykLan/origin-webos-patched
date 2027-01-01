@@ -140,6 +140,384 @@ index d5c9d090..c1e83b42 100644
    player_play_at(&s, type, id, vid, p->pos); /* pos 0: where it was left, as a play on the TV */
  }
  static void on_cmd(int cmd, double pos) {
+diff --git a/src/core/hpar.h b/src/core/hpar.h
+new file mode 100644
+index 00000000..3172161d
+--- /dev/null
++++ b/src/core/hpar.h
+@@ -0,0 +1,67 @@
++#ifndef SB_HPAR_H
++#define SB_HPAR_H
++/* The stream proxy's reading of a large file on several connections (core/hproxy.c, par_serve): the player's one
++   connection is fed from ranges fetched side by side, in order, a few ahead. A debrid server can hold one connection
++   well under what a remux plays at (about 45 Mb/s of one at a busy hour, 75 needed) while four together get several
++   times that. These are its pure parts. */
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#define HP_MAX 4 /* connections at most (a debrid server turns more than about 20 away; 4 is what its users advise) */
++#define HP_START 2 /* connections it starts on */
++#define HP_SLOTS 12 /* ranges kept at once, on their way or waiting to be sent: 12 x 8 MiB at most, about 10 s of a remux
++                      (the TV's own player keeps only a few seconds of a network file ahead, whatever it is told) */
++#define HP_SLOTS_OLD 2 /* what a pump may fetch on once a newer one started (the player moved on) */
++#define HP_WANT_MIN (1L << 20)
++#define HP_WANT_MAX (8L << 20)
++#define HP_MIN_SIZE (4LL << 30) /* files from 4 GiB: a remux or a large WEB-DL; smaller ones read as before */
++
++/* The player's Range in a request's head. 1: "bytes=S-" or "bytes=S-E" (*s, *e; *e -1 when open); 0: no Range (the
++   whole file); -1: one this does not serve (a suffix, several ranges, nonsense) */
++static inline int hp_range(const char *req, long long *s, long long *e) {
++  *s = 0;
++  *e = -1;
++  const char *r = strcasestr(req, "\r\nrange:");
++  if (!r)
++    return 0;
++  r += 8;
++  while (*r == ' ' || *r == '\t')
++    r++;
++  if (strncasecmp(r, "bytes=", 6))
++    return -1;
++  r += 6;
++  if (*r < '0' || *r > '9')
++    return -1;
++  char *q;
++  long long a = strtoll(r, &q, 10);
++  if (*q != '-' || a < 0)
++    return -1;
++  q++;
++  if (*q >= '0' && *q <= '9') {
++    char *z;
++    long long b = strtoll(q, &z, 10);
++    if (b < a || (*z != '\r' && *z != '\n' && *z != 0))
++      return -1;
++    *e = b;
++  } else if (*q != '\r' && *q != '\n' && *q != 0)
++    return -1; /* "S-,T-U": several */
++  *s = a;
++  return 1;
++}
++
++/* the next request's size: from 1 MiB (a start or a seek answers soon), doubling to 8 MiB while reading on */
++static inline long hp_want(long cur) {
++  if (cur < HP_WANT_MIN)
++    return HP_WANT_MIN;
++  return cur * 2 > HP_WANT_MAX ? HP_WANT_MAX : cur * 2;
++}
++
++/* after a window of sending: the player waited for the server for `waited` of `secs` seconds. A wait of a tenth of the
++   time or more (and at least half a second) adds a connection, up to HP_MAX; it never goes back */
++static inline int hp_more(int active, double waited, double secs) {
++  if (active < 1 || active >= HP_MAX || secs <= 0 || waited < 0.5)
++    return active;
++  return waited >= secs / 10 ? active + 1 : active;
++}
++#endif
+diff --git a/src/core/hproxy.c b/src/core/hproxy.c
+index 85df4395..9072ea27 100644
+--- a/src/core/hproxy.c
++++ b/src/core/hproxy.c
+@@ -1,5 +1,6 @@
+ #include "core/hproxy.h"
+ #include "core/hlsrw.h"
++#include "core/hpar.h"
+ #include "core/convstat.h"
+ #include "core/net.h"
+ #include "core/rdpar.h"
+@@ -37,6 +38,7 @@ typedef struct {
+   unsigned id;
+   char url[4096], req[SB_HDRS_MAX], resp[256];
+   NetJar *jar; /* what the stream's servers set (a request holds a reference of its own); NULL until one is made */
++  int plain; /* par_serve: 1 once it is known to read as before (a small file, no ranges); 0 not known yet */
+ } Ent;
+ static Ent ents[NENT];
+ static int entAt;
+@@ -1346,6 +1348,272 @@ static void req_headers(const char *own, const char *req, char *out, size_t cap)
+     snprintf(out + n, cap - n, "Range: %.*s\n", (int)(l < 200 ? l : 200), rg);
+   }
+ }
++/* ---- a large file on several connections (core/hpar.h) ----
++   The player asks for the film on one connection; a debrid server can hold one connection under what a remux plays at
++   at a busy hour, while a few together get several times that. So for a file of HP_MIN_SIZE or more (no headers of the
++   addon's own) its ranges are fetched side by side, each on a kept-alive connection of its own, at most HP_SLOTS
++   ahead of what the player has taken, and sent to it in order. It starts on HP_START connections and adds one (up to
++   HP_MAX) when the player waited for the server. The link is followed once by each connection (net_range keeps where
++   it led, and asks the link again when that fails: an expired debrid address too). */
++static double hp_now(void) {
++  struct timespec t;
++  clock_gettime(CLOCK_MONOTONIC, &t);
++  return t.tv_sec + t.tv_nsec / 1e9;
++}
++typedef struct {
++  long long at;
++  long want, got;
++  unsigned char *b;
++  int state; /* 0 free, 1 on its way, 2 in, 3 failed */
++} HpSlot;
++typedef struct {
++  pthread_mutex_t lk;
++  pthread_cond_t cv;
++  const char *url;
++  long long size, end; /* end: one past the last byte the player asked for */
++  long long nextAt; /* where the next range to fetch starts */
++  long nextWant;
++  unsigned seqNext, seqSend; /* ranges handed out, ranges sent */
++  HpSlot sl[HP_SLOTS];
++  NetRange *h[HP_MAX];
++  int active, quit;
++  unsigned gen;
++} HpPump;
++static int hpPumps; /* under mu: pumps running (a player that left one connection open keeps its pump) */
++static volatile unsigned hpGen; /* the newest pump's number: only it reads far ahead */
++#define HP_PUMPS_MAX 3
++typedef struct {
++  HpPump *p;
++  int k;
++} HpArg;
++static void *hp_worker(void *a) {
++  HpArg *w = a;
++  HpPump *p = w->p;
++  int k = w->k;
++  plat_thread_background(5);
++  pthread_mutex_lock(&p->lk);
++  for (;;) {
++    while (!p->quit && (k >= p->active || p->nextAt >= p->end ||
++                        p->seqNext >= p->seqSend + (p->gen == hpGen ? HP_SLOTS : HP_SLOTS_OLD)))
++      pthread_cond_wait(&p->cv, &p->lk);
++    if (p->quit)
++      break;
++    unsigned seq = p->seqNext++;
++    HpSlot *s = &p->sl[seq % HP_SLOTS];
++    s->at = p->nextAt;
++    s->want = p->nextWant;
++    if (s->want > p->end - s->at)
++      s->want = (long)(p->end - s->at);
++    p->nextAt += s->want;
++    p->nextWant = hp_want(p->nextWant);
++    s->state = 1;
++    s->b = NULL;
++    s->got = 0;
++    pthread_mutex_unlock(&p->lk);
++    int e = NR_NET, st = 0;
++    unsigned char *b = NULL;
++    long g = 0;
++    for (int tries = 0; tries < 4 && !p->quit; tries++) {
++      long long total = -1;
++      b = NULL;
++      g = 0;
++      e = net_range_get(p->h[k], p->url, s->at, s->want, &b, &g, &total, &st,
++                        15000 + (int)((s->want >> 20) > 1 ? ((s->want >> 20) - 1) * 2000 : 0));
++      if (e == NR_OK && g == s->want && (total < 0 || total == p->size))
++        break;
++      if (e == NR_OK && total > 0 && total != p->size) {
++        fprintf(stderr, "[hproxy] the link now serves another file (%lld bytes, not %lld)\n", total, p->size);
++        e = NR_HTTP;
++        tries = 4; /* (not these bytes, whatever another try brings) */
++      } else if (e == NR_OK)
++        e = NR_NET; /* (came short: asked again whole) */
++      free(b);
++      b = NULL;
++      g = 0;
++      if (tries < 3 && !p->quit) {
++        fprintf(stderr, "[hproxy] range at %lld, try %d: %s\n", s->at, tries + 1, net_range_why(p->h[k]));
++        SDL_Delay(500u << tries);
++      }
++    }
++    pthread_mutex_lock(&p->lk);
++    if (b) {
++      s->b = b;
++      s->got = g;
++      s->state = 2;
++    } else {
++      if (!p->quit)
++        fprintf(stderr, "[hproxy] range at %lld failed (%d, HTTP %d): %s\n", s->at, e, st, net_range_why(p->h[k]));
++      s->state = 3;
++    }
++    pthread_cond_broadcast(&p->cv);
++  }
++  pthread_mutex_unlock(&p->lk);
++  free(w);
++  return NULL;
++}
++/* 1: this request was answered here (whatever became of it); 0: nothing was sent, it reads as before */
++static int par_serve(int fd, unsigned id, const char *url, const char *req) {
++  long long from, last;
++  int rg = hp_range(req, &from, &last);
++  if (rg < 0)
++    return 0;
++  pthread_mutex_lock(&mu);
++  int plain = 0, busy = hpPumps >= HP_PUMPS_MAX;
++  for (int i = 0; i < NENT; i++)
++    if (ents[i].id == id)
++      plain = ents[i].plain;
++  if (!plain && !busy)
++    hpPumps++;
++  pthread_mutex_unlock(&mu);
++  if (plain || busy)
++    return 0;
++  /* the first range on its own: it tells the size, and a film that starts soon */
++  NetRange *h0 = net_range_new();
++  unsigned char *b0 = NULL;
++  long g0 = 0, want0 = HP_WANT_MIN;
++  long long total = -1;
++  int st = 0, e = NR_NET;
++  if (h0) {
++    net_range_strict(h0, 1);
++    if (last >= 0 && last - from + 1 < want0)
++      want0 = (long)(last - from + 1);
++    e = net_range_get(h0, url, from, want0, &b0, &g0, &total, &st, 15000);
++  }
++  int ok = h0 && e == NR_OK && g0 > 0 && total >= HP_MIN_SIZE && from < total;
++  if (!ok) {
++    free(b0);
++    net_range_free(h0);
++    pthread_mutex_lock(&mu);
++    hpPumps--;
++    if (h0 && (e == NR_NORANGE || (e == NR_OK && total >= 0 && total < HP_MIN_SIZE)))
++      for (int i = 0; i < NENT; i++)
++        if (ents[i].id == id)
++          ents[i].plain = 1; /* (known now: every later request of it reads as before) */
++    pthread_mutex_unlock(&mu);
++    return 0;
++  }
++  long long end = last >= 0 && last + 1 < total ? last + 1 : total;
++  char head[512], ct[48] = "application/octet-stream";
++  const char *q = strchr(url, '?'), *dot = NULL;
++  for (const char *c = url; *c && (!q || c < q); c++)
++    if (*c == '.')
++      dot = c;
++    else if (*c == '/')
++      dot = NULL;
++  if (dot && !strncasecmp(dot, ".mkv", 4))
++    snprintf(ct, sizeof ct, "video/x-matroska");
++  else if (dot && !strncasecmp(dot, ".mp4", 4))
++    snprintf(ct, sizeof ct, "video/mp4");
++  int hn = rg ? snprintf(head, sizeof head,
++                         "HTTP/1.1 206 Partial Content\r\nContent-Type: %s\r\nAccept-Ranges: bytes\r\n"
++                         "Content-Range: bytes %lld-%lld/%lld\r\nContent-Length: %lld\r\nConnection: close\r\n\r\n",
++                         ct, from, end - 1, total, end - from)
++              : snprintf(head, sizeof head,
++                         "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nAccept-Ranges: bytes\r\nContent-Length: %lld\r\n"
++                         "Connection: close\r\n\r\n",
++                         ct, total);
++  HpPump *p = calloc(1, sizeof *p);
++  pthread_t th[HP_MAX];
++  int nth = 0;
++  long long sent = 0;
++  double winAt = hp_now(), waited = 0, winBytes = 0;
++  int wins = 0;
++  int alive = p && send_all(fd, head, (size_t)hn);
++  if (alive && g0 > end - from)
++    g0 = (long)(end - from);
++  alive = alive && send_all(fd, b0, (size_t)g0);
++  free(b0);
++  sent = g0;
++  if (p && alive && from + sent < end) {
++    pthread_mutex_init(&p->lk, NULL);
++    pthread_cond_init(&p->cv, NULL);
++    p->url = url;
++    p->size = total;
++    p->end = end;
++    p->nextAt = from + sent;
++    p->nextWant = hp_want(want0);
++    p->active = HP_START;
++    pthread_mutex_lock(&mu);
++    p->gen = ++hpGen;
++    pthread_mutex_unlock(&mu);
++    p->h[0] = h0;
++    h0 = NULL;
++    for (int k = 0; k < HP_MAX; k++) {
++      if (k && !(p->h[k] = net_range_new()))
++        break;
++      net_range_strict(p->h[k], 1);
++      HpArg *w = malloc(sizeof *w);
++      if (!w)
++        break;
++      *w = (HpArg){ p, k };
++      if (pthread_create(&th[k], NULL, hp_worker, w)) {
++        free(w);
++        break;
++      }
++      nth++;
++    }
++    fprintf(stderr, "[hproxy] %.1f GB file from %lld: read on %d connections, up to %d\n", total / 1e9, from,
++            HP_START, nth);
++    pthread_mutex_lock(&p->lk);
++    while (alive && nth) {
++      HpSlot *s = &p->sl[p->seqSend % HP_SLOTS];
++      double w0 = hp_now();
++      while (s->state < 2 && p->seqSend < p->seqNext + (p->nextAt < p->end ? 1u : 0u))
++        pthread_cond_wait(&p->cv, &p->lk);
++      double now = hp_now();
++      waited += now - w0;
++      if (s->state == 3 || s->state < 2)
++        break; /* (failed; or nothing more to come: all of it sent) */
++      unsigned char *b = s->b;
++      long g = s->got;
++      s->b = NULL;
++      s->state = 0;
++      pthread_mutex_unlock(&p->lk);
++      alive = send_all(fd, b, (size_t)g);
++      free(b);
++      pthread_mutex_lock(&p->lk);
++      if (!alive)
++        break;
++      sent += g;
++      winBytes += g;
++      p->seqSend++;
++      pthread_cond_broadcast(&p->cv);
++      if (from + sent >= end)
++        break;
++      now = hp_now();
++      if (now - winAt >= (wins < 2 ? 3 : 10)) { /* (the first windows short: a start or a seek wants its film soon) */
++        int na = hp_more(p->active, waited, now - winAt);
++        if (na > p->active || ++wins % 6 == 0) /* (about a line a minute, and whenever one is added) */
++          fprintf(stderr,
++                  "[hproxy] %.0f Mb/s to the player over %.0f s, waited %.1f s for the server, %d connections%s\n",
++                  winBytes * 8 / 1e6 / (now - winAt), now - winAt, waited, na, na > p->active ? " (one more)" : "");
++        p->active = na;
++        pthread_cond_broadcast(&p->cv);
++        winAt = now;
++        waited = winBytes = 0;
++      }
++    }
++    p->quit = 1;
++    pthread_cond_broadcast(&p->cv);
++    pthread_mutex_unlock(&p->lk);
++    for (int k = 0; k < nth; k++)
++      pthread_join(th[k], NULL);
++    for (int i = 0; i < HP_SLOTS; i++)
++      free(p->sl[i].b);
++    for (int k = 0; k < HP_MAX; k++)
++      net_range_free(p->h[k]);
++    pthread_cond_destroy(&p->cv);
++    pthread_mutex_destroy(&p->lk);
++    if (from + sent < end && alive)
++      fprintf(stderr, "[hproxy] the server failed at %lld: the player asks again\n", from + sent);
++  }
++  net_range_free(h0);
++  free(p);
++  pthread_mutex_lock(&mu);
++  hpPumps--;
++  pthread_mutex_unlock(&mu);
++  return 1;
++}
+ static void *serve(void *a) {
+   plat_thread_background(5);
+   int fd = (int)(intptr_t)a;
+@@ -1407,6 +1675,12 @@ static void *serve(void *a) {
+       c.head = !strcmp(method, "HEAD");
+       c.id = id;
+       snprintf(c.base, sizeof c.base, "%s", e.url);
++      if (!sub[0] && !c.head && !e.req[0] && !e.resp[0] && !strncmp(e.url, "http", 4) &&
++          par_serve(fd, id, e.url, req)) {
++        net_jar_unref(e.jar);
++        close(fd);
++        return NULL;
++      }
+       int st = net_pipe_jar(e.url, hdrs, c.head, on_hdr, on_body, &c, 60, e.jar);
+       net_jar_unref(e.jar);
+       if (c.pl && !c.failed && (st == 200 || st == 206))
 diff --git a/src/core/launchlink.h b/src/core/launchlink.h
 new file mode 100644
 index 00000000..074d2b81
@@ -1149,6 +1527,81 @@ index f2ac2490..932da923 100644
    check("two alike before the default one", "en:DTS:8,en:DTS:8,cs:AC3:6*", "cs:ac3:6,en:dts:8,en:dts:8", "1 2 0");
    check("the default one is one of two alike", "cs:AC3:6,en:DTS:8,en:DTS:8*", "en:dts:8,cs:ac3:6,en:dts:8", "1 2 0");
    check("E-AC3 7.1 by its core, in the file's order", "en:EAC3:8,en:AC3:6", "en:ac3:6,en:ac3:6", "0 1");
+diff --git a/tests/hpar/hpar_test.c b/tests/hpar/hpar_test.c
+new file mode 100644
+index 00000000..fc43150d
+--- /dev/null
++++ b/tests/hpar/hpar_test.c
+@@ -0,0 +1,56 @@
++/* the stream proxy's parallel reading: the player's Range, request sizes, when a connection is added */
++#include "core/hpar.h"
++#include <stdio.h>
++
++static int bad;
++#define CHECK(c)                                  \
++  do {                                            \
++    if (!(c)) {                                   \
++      printf("FAIL line %d: %s\n", __LINE__, #c); \
++      bad++;                                      \
++    }                                             \
++  } while (0)
++
++int main(void) {
++  long long s, e;
++  CHECK(hp_range("GET /s/1/a.mkv HTTP/1.1\r\nHost: x\r\n\r\n", &s, &e) == 0 && s == 0 && e == -1);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=0-\r\n\r\n", &s, &e) == 1 && s == 0 && e == -1);
++  CHECK(hp_range("GET / HTTP/1.1\r\nrange:bytes=66850000000-\r\n\r\n", &s, &e) == 1 && s == 66850000000LL && e == -1);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=100-199\r\nX: y\r\n\r\n", &s, &e) == 1 && s == 100 && e == 199);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=100-100\r\n\r\n", &s, &e) == 1 && s == 100 && e == 100);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=-500\r\n\r\n", &s, &e) == -1); /* a suffix */
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=0-10,20-30\r\n\r\n", &s, &e) == -1);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=0-,5-\r\n\r\n", &s, &e) == -1);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=200-100\r\n\r\n", &s, &e) == -1); /* backwards */
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: items=0-\r\n\r\n", &s, &e) == -1);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=abc\r\n\r\n", &s, &e) == -1);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=5\r\n\r\n", &s, &e) == -1);
++  CHECK(hp_range("GET / HTTP/1.1\r\nRange: bytes=", &s, &e) == -1);
++  /* a header that merely ends in "range" is not the Range */
++  CHECK(hp_range("GET / HTTP/1.1\r\nX-Range: bytes=5-\r\n\r\n", &s, &e) == 0);
++
++  CHECK(hp_want(0) == HP_WANT_MIN);
++  CHECK(hp_want(HP_WANT_MIN) == 2 * HP_WANT_MIN);
++  long w = 0;
++  for (int i = 0; i < 20; i++) {
++    long n = hp_want(w);
++    CHECK(n >= w && n <= HP_WANT_MAX);
++    w = n;
++  }
++  CHECK(w == HP_WANT_MAX);
++
++  CHECK(hp_more(HP_START, 0, 30) == HP_START); /* never waited */
++  CHECK(hp_more(HP_START, 0.4, 2) == HP_START); /* under half a second: noise */
++  CHECK(hp_more(HP_START, 2, 30) == HP_START); /* a fifteenth of the time */
++  CHECK(hp_more(HP_START, 3, 30) == HP_START + 1);
++  CHECK(hp_more(HP_MAX, 30, 30) == HP_MAX);
++  CHECK(hp_more(0, 30, 30) == 0);
++  CHECK(hp_more(2, 30, 0) == 2);
++  int a = HP_START;
++  for (int i = 0; i < 10; i++)
++    a = hp_more(a, 30, 30);
++  CHECK(a == HP_MAX);
++  if (!bad)
++    printf("hpar: all passed\n");
++  return bad != 0;
++}
+diff --git a/tests/hpar/run.sh b/tests/hpar/run.sh
+new file mode 100755
+index 00000000..0483d144
+--- /dev/null
++++ b/tests/hpar/run.sh
+@@ -0,0 +1,7 @@
++#!/bin/bash
++# tests/hpar/run.sh : builds the stream proxy parallel reading test (src/core/hpar.h) and runs it
++set -euo pipefail
++ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; mkdir -p "$ROOT/build"
++cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -O1 -g ${SB_ASAN:+-fsanitize=address} -I"$ROOT/src" \
++  "$ROOT/tests/hpar/hpar_test.c" -o "$ROOT/build/hpar_test"
++"$ROOT/build/hpar_test"
 diff --git a/tests/launchlink/launchlink_test.c b/tests/launchlink/launchlink_test.c
 new file mode 100644
 index 00000000..eb652922
