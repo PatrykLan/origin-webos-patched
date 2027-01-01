@@ -16,8 +16,9 @@ What the patch changes:
   release's name lists ("TrueHD 7.1"). Atmos comes from the track's own first frames (TrueHD's major sync, E-AC3's
   extension flag, as FFmpeg reads them: one 3 MB read at the start), then LG's flag, then the names. A 7.1 E-AC3 that
   LG plays as its AC3 core shows as "DD 5.1", which is what a receiver gets.
-- The audio menu plays the chosen track when LG lists the default track first and the file has two alike tracks
-  (two "en DTS 7.1"), a 7.1 E-AC3 (LG says "ac3") or TrueHD (LG says "true-hd"): upstream kept the positions then.
+- The audio menu's matching of the file's tracks to LG's list also takes a 7.1 E-AC3 that LG lists as a 6-channel
+  "eac3" (with DTS Enabler's DD+ 7.1 pass-through). Upstream (3.3.19, `core/audmap.h`) takes only "ac3" there, so with
+  the default track first and such a track in the file, the menu played the track next to the chosen one.
 - Audio track choice, for a TV passing sound to a receiver: within the wanted language DTS / TrueHD set to Off in
   Settings > Audio comes first (a rooted TV with DTS Enabler passes it whole over eARC), then a 5.1 / 7.1 E-AC3 or AC3 (it passes as it is), then a stereo track (lossless first), then DTS /
   TrueHD (converted to Dolby Digital 5.1), last a 5.1 FLAC / PCM / AAC, which the TV decodes and sends on as stereo. A commentary or audio description track (by its name)
@@ -28,9 +29,9 @@ What the patch changes:
   after seeks and with ~280 Mb/s of other downloads on the same connection.
 - A debrid link that dies during a film (expired, the server drops it, or it starts serving a short "link expired"
   clip) is fetched again: the addons are asked for the same file once more and the film goes on from where it was,
-  with a "Got a fresh link" note. At most 2 tries per title within 30 minutes, then the usual error. A notice clip is
-  now anything under 180 s (ElfHosted's runs 120 s), and a link the addon lists as cached counts as debrid even
-  without `behaviorHints.cached`, as with AIOStreams.
+  with a "Got a fresh link" note. At most 2 tries per title within 30 minutes, then the usual error (upstream's own
+  "OK asks for a fresh link to the same file", 3.3.19, comes after that). A link the addon lists as cached counts as
+  debrid even without `behaviorHints.cached`, as with AIOStreams.
 - Embedded subtitles: an HTTP refusal before the first cue (often passing, on a debrid link) is tried again.
 - Launchers such as Home+: a launch with `contentTarget` (`stremio:///detail/<type>/<id>[/<video>]`) plays the title on from
   where it stopped when it is in Continue Watching, else opens its page; with `"fromStart": true` it plays from the start.
@@ -42,7 +43,7 @@ Matroska file's Dolby Vision 8 as Dolby Vision itself and lists every audio trac
 4:4:4 pictures. On a C1, LG's player fails such a file within seconds (tested with a Hi10P episode), and upstream
 then offers the next source, or takes it by itself after an autoplay pick.
 
-Taken upstream and dropped from this patch: a failed stream left out by its file when the addon gives it a new address (3.3.17, #494 / #495), HEVC 4:2:2 / 4:4:4 failing at once (#364 / #385), the audio track picked in the menu playing that track when LG lists the file's default track first (3.3.8, #365 / #383), the pointer fix (3.3.3, #331 / #337), bigger pictures and uncompressed textures on TVs with the memory, and the IMDb id lookup for anime ids (3.3.4, #300 / #310 / #328 / #327).
+Taken upstream and dropped from this patch: the audio menu with alike tracks, TrueHD as "true-hd" and a 7.1 E-AC3 as "ac3" (3.3.19, #863 / #865), a notice clip up to 10 minutes long (3.3.19, `core/noticeclip.h`; ElfHosted's runs 120 s), a failed stream left out by its file when the addon gives it a new address (3.3.17, #494 / #495), HEVC 4:2:2 / 4:4:4 failing at once (#364 / #385), the audio track picked in the menu playing that track when LG lists the file's default track first (3.3.8, #365 / #383), the pointer fix (3.3.3, #331 / #337), bigger pictures and uncompressed textures on TVs with the memory, and the IMDb id lookup for anime ids (3.3.4, #300 / #310 / #328 / #327).
 
 ## How it is built
 `.github/workflows/build.yml` runs every day. When Origin has a new release, it checks out that tag, applies the patch,
