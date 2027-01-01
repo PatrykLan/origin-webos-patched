@@ -142,16 +142,17 @@ index d5c9d090..c1e83b42 100644
  static void on_cmd(int cmd, double pos) {
 diff --git a/src/core/hpar.h b/src/core/hpar.h
 new file mode 100644
-index 00000000..3172161d
+index 00000000..096a88a3
 --- /dev/null
 +++ b/src/core/hpar.h
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,80 @@
 +#ifndef SB_HPAR_H
 +#define SB_HPAR_H
 +/* The stream proxy's reading of a large file on several connections (core/hproxy.c, par_serve): the player's one
 +   connection is fed from ranges fetched side by side, in order, a few ahead. A debrid server can hold one connection
 +   well under what a remux plays at (about 45 Mb/s of one at a busy hour, 75 needed) while four together get several
-+   times that. These are its pure parts. */
++   times that. Which files: by their rate (HP_MIN_MBPS), known once the player has the length. These are its pure
++   parts. */
 +#include <stdlib.h>
 +#include <string.h>
 +#include <strings.h>
@@ -159,11 +160,13 @@ index 00000000..3172161d
 +#define HP_MAX 4 /* connections at most (a debrid server turns more than about 20 away; 4 is what its users advise) */
 +#define HP_START 2 /* connections it starts on */
 +#define HP_SLOTS 12 /* ranges kept at once, on their way or waiting to be sent: 12 x 8 MiB at most, about 10 s of a remux
-+                      (the TV's own player keeps only a few seconds of a network file ahead, whatever it is told) */
++                      (a C1 playing a remux reported about 3 s buffered ahead, with a 20 s buffer asked for and the
++                      film coming faster than it plays) */
 +#define HP_SLOTS_OLD 2 /* what a pump may fetch on once a newer one started (the player moved on) */
 +#define HP_WANT_MIN (1L << 20)
 +#define HP_WANT_MAX (8L << 20)
-+#define HP_MIN_SIZE (4LL << 30) /* files from 4 GiB: a remux or a large WEB-DL; smaller ones read as before */
++#define HP_MIN_MBPS 20 /* files that play at this rate or more (size over length): a remux, a heavy 4K WEB-DL */
++#define HP_MIN_SIZE (4LL << 30) /* the length not known yet: files from 4 GiB */
 +
 +/* The player's Range in a request's head. 1: "bytes=S-" or "bytes=S-E" (*s, *e; *e -1 when open); 0: no Range (the
 +   whole file); -1: one this does not serve (a suffix, several ranges, nonsense) */
@@ -198,6 +201,16 @@ index 00000000..3172161d
 +  return 1;
 +}
 +
++/* whether a file reads on several connections: 1 yes, 0 no, -1 its size is not known yet (the first range tells it).
++   By its rate once the player has told its length (dur, seconds; 0 not yet), by its size before that */
++static inline int hp_use(long long size, double dur) {
++  if (size <= 0)
++    return -1;
++  if (dur > 0)
++    return (double)size * 8 / dur / 1e6 >= HP_MIN_MBPS;
++  return size >= HP_MIN_SIZE;
++}
++
 +/* the next request's size: from 1 MiB (a start or a seek answers soon), doubling to 8 MiB while reading on */
 +static inline long hp_want(long cur) {
 +  if (cur < HP_WANT_MIN)
@@ -214,7 +227,7 @@ index 00000000..3172161d
 +}
 +#endif
 diff --git a/src/core/hproxy.c b/src/core/hproxy.c
-index 85df4395..9072ea27 100644
+index 85df4395..b2a9106d 100644
 --- a/src/core/hproxy.c
 +++ b/src/core/hproxy.c
 @@ -1,5 +1,6 @@
@@ -224,15 +237,17 @@ index 85df4395..9072ea27 100644
  #include "core/convstat.h"
  #include "core/net.h"
  #include "core/rdpar.h"
-@@ -37,6 +38,7 @@ typedef struct {
+@@ -37,6 +38,9 @@ typedef struct {
    unsigned id;
    char url[4096], req[SB_HDRS_MAX], resp[256];
    NetJar *jar; /* what the stream's servers set (a request holds a reference of its own); NULL until one is made */
-+  int plain; /* par_serve: 1 once it is known to read as before (a small file, no ranges); 0 not known yet */
++  int plain; /* par_serve: 1 once its server is known to give no ranges */
++  long long size; /* the file's size once a range told it (0 not yet) */
++  double dur; /* its length as the player told it (hproxy_duration; 0 not yet) */
  } Ent;
  static Ent ents[NENT];
  static int entAt;
-@@ -1346,6 +1348,272 @@ static void req_headers(const char *own, const char *req, char *out, size_t cap)
+@@ -1346,6 +1350,288 @@ static void req_headers(const char *own, const char *req, char *out, size_t cap)
      snprintf(out + n, cap - n, "Range: %.*s\n", (int)(l < 200 ? l : 200), rg);
    }
  }
@@ -347,13 +362,19 @@ index 85df4395..9072ea27 100644
 +    return 0;
 +  pthread_mutex_lock(&mu);
 +  int plain = 0, busy = hpPumps >= HP_PUMPS_MAX;
++  long long knownSize = 0;
++  double dur = 0;
 +  for (int i = 0; i < NENT; i++)
-+    if (ents[i].id == id)
++    if (ents[i].id == id) {
 +      plain = ents[i].plain;
-+  if (!plain && !busy)
++      knownSize = ents[i].size;
++      dur = ents[i].dur;
++    }
++  int use = hp_use(knownSize, dur);
++  if (!plain && !busy && use)
 +    hpPumps++;
 +  pthread_mutex_unlock(&mu);
-+  if (plain || busy)
++  if (plain || busy || !use)
 +    return 0;
 +  /* the first range on its own: it tells the size, and a film that starts soon */
 +  NetRange *h0 = net_range_new();
@@ -367,17 +388,23 @@ index 85df4395..9072ea27 100644
 +      want0 = (long)(last - from + 1);
 +    e = net_range_get(h0, url, from, want0, &b0, &g0, &total, &st, 15000);
 +  }
-+  int ok = h0 && e == NR_OK && g0 > 0 && total >= HP_MIN_SIZE && from < total;
++  int ok = h0 && e == NR_OK && g0 > 0 && total > 0 && from < total;
++  pthread_mutex_lock(&mu);
++  for (int i = 0; i < NENT; i++)
++    if (ents[i].id == id) {
++      if (ok)
++        ents[i].size = total;
++      if (h0 && e == NR_NORANGE)
++        ents[i].plain = 1; /* (known now: every later request of it reads as before) */
++      dur = ents[i].dur;
++    }
++  ok = ok && hp_use(total, dur) == 1; /* (a small file: this first range was the only one fetched here) */
++  if (!ok)
++    hpPumps--;
++  pthread_mutex_unlock(&mu);
 +  if (!ok) {
 +    free(b0);
 +    net_range_free(h0);
-+    pthread_mutex_lock(&mu);
-+    hpPumps--;
-+    if (h0 && (e == NR_NORANGE || (e == NR_OK && total >= 0 && total < HP_MIN_SIZE)))
-+      for (int i = 0; i < NENT; i++)
-+        if (ents[i].id == id)
-+          ents[i].plain = 1; /* (known now: every later request of it reads as before) */
-+    pthread_mutex_unlock(&mu);
 +    return 0;
 +  }
 +  long long end = last >= 0 && last + 1 < total ? last + 1 : total;
@@ -440,8 +467,12 @@ index 85df4395..9072ea27 100644
 +      }
 +      nth++;
 +    }
-+    fprintf(stderr, "[hproxy] %.1f GB file from %lld: read on %d connections, up to %d\n", total / 1e9, from,
-+            HP_START, nth);
++    if (dur > 0)
++      fprintf(stderr, "[hproxy] %.1f GB file (%.0f Mb/s) from %lld: read on %d connections, up to %d\n", total / 1e9,
++              total * 8 / dur / 1e6, from, HP_START, nth);
++    else
++      fprintf(stderr, "[hproxy] %.1f GB file (length not known yet) from %lld: read on %d connections, up to %d\n",
++              total / 1e9, from, HP_START, nth);
 +    pthread_mutex_lock(&p->lk);
 +    while (alive && nth) {
 +      HpSlot *s = &p->sl[p->seqSend % HP_SLOTS];
@@ -505,7 +536,7 @@ index 85df4395..9072ea27 100644
  static void *serve(void *a) {
    plat_thread_background(5);
    int fd = (int)(intptr_t)a;
-@@ -1407,6 +1675,12 @@ static void *serve(void *a) {
+@@ -1407,6 +1693,12 @@ static void *serve(void *a) {
        c.head = !strcmp(method, "HEAD");
        c.id = id;
        snprintf(c.base, sizeof c.base, "%s", e.url);
@@ -518,6 +549,52 @@ index 85df4395..9072ea27 100644
        int st = net_pipe_jar(e.url, hdrs, c.head, on_hdr, on_body, &c, 60, e.jar);
        net_jar_unref(e.jar);
        if (c.pl && !c.failed && (st == 200 || st == 206))
+@@ -1516,6 +1808,21 @@ static int start_locked(void) {
+   fprintf(stderr, "[hproxy] on 127.0.0.1:%d\n", port);
+   return 1;
+ }
++void hproxy_duration(const char *localUrl, double secs) {
++  unsigned id = 0;
++  const char *p = localUrl ? strstr(localUrl, "://127.0.0.1:") : NULL;
++  if (!p || !(p = strchr(p + 13, '/')) || sscanf(p, "/s/%u", &id) != 1 || !(secs > 0))
++    return;
++  pthread_mutex_lock(&mu);
++  for (int i = 0; i < NENT; i++)
++    if (ents[i].id == id && ents[i].dur != secs) {
++      ents[i].dur = secs;
++      if (ents[i].size > 0)
++        fprintf(stderr, "[hproxy] the film is %.0f s: %.0f Mb/s, %s\n", secs, ents[i].size * 8 / secs / 1e6,
++                hp_use(ents[i].size, secs) == 1 ? "read on several connections" : "read on one connection");
++    }
++  pthread_mutex_unlock(&mu);
++}
+ int hproxy_base(char *out, size_t cap) {
+   if (!start())
+     return 0;
+@@ -1547,6 +1854,9 @@ int hproxy_url(const char *url, const char *req, const char *resp, char *out, si
+     e->id = nextId++;
+     net_jar_unref(e->jar); /* (the stream it had is the one before eight others) */
+     e->jar = NULL;
++    e->plain = 0;
++    e->size = 0;
++    e->dur = 0;
+     snprintf(e->url, sizeof e->url, "%s", url);
+     snprintf(e->req, sizeof e->req, "%s", req ? req : "");
+     snprintf(e->resp, sizeof e->resp, "%s", resp ? resp : "");
+diff --git a/src/core/hproxy.h b/src/core/hproxy.h
+index 4e96ef7e..32b26834 100644
+--- a/src/core/hproxy.h
++++ b/src/core/hproxy.h
+@@ -10,6 +10,9 @@
+ int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char *out, size_t cap);
+ /* the player left its stream: the cookies the servers set for it go (its address stays good and starts with none) */
+ void hproxy_player_closed(void);
++/* the length in seconds of the stream at a local address (hproxy_url's), once the player knows it: a file that plays at
++   HP_MIN_MBPS or more is read on several connections from its next request (core/hpar.h). Any thread */
++void hproxy_duration(const char *localUrl, double secs);
+ /* "http://127.0.0.1:<port>", the proxy started (Usenet streams are served under its /n/: core/usenet.c); 0 when it
+    cannot start. Any thread */
+ int hproxy_base(char *out, size_t cap);
 diff --git a/src/core/launchlink.h b/src/core/launchlink.h
 new file mode 100644
 index 00000000..074d2b81
@@ -1099,6 +1176,23 @@ index 30221312..753bdfba 100644
    foregroundSub = plat_luna_subscribe("luna://com.webos.applicationManager/getForegroundAppInfo",
                                        "{\"subscribe\":true}", on_foreground, NULL) != 0;
    fprintf(stderr, "[life] SAM foreground subscription: %s\n", foregroundSub ? "on" : "unavailable");
+diff --git a/src/platform/webos/video_webos.c b/src/platform/webos/video_webos.c
+index dc2827aa..b2536515 100644
+--- a/src/platform/webos/video_webos.c
++++ b/src/platform/webos/video_webos.c
+@@ -841,8 +841,11 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
+     double v = num_of(p, "\"duration\":");
+     if (timed.on)
+       S.dur = timed.dur;
+-    else if (v > 0)
++    else if (v > 0) {
++      if (S.dur != v / 1000.0)
++        hproxy_duration(url, v / 1000.0); /* (a local address's stream reads by its rate: core/hpar.h) */
+       S.dur = v / 1000.0;
++    }
+   }
+   pthread_mutex_unlock(&mu);
+   return true;
 diff --git a/src/screens/detail.c b/src/screens/detail.c
 index 5b17c279..0f775897 100644
 --- a/src/screens/detail.c
@@ -1529,10 +1623,10 @@ index f2ac2490..932da923 100644
    check("E-AC3 7.1 by its core, in the file's order", "en:EAC3:8,en:AC3:6", "en:ac3:6,en:ac3:6", "0 1");
 diff --git a/tests/hpar/hpar_test.c b/tests/hpar/hpar_test.c
 new file mode 100644
-index 00000000..fc43150d
+index 00000000..3aa77f90
 --- /dev/null
 +++ b/tests/hpar/hpar_test.c
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,68 @@
 +/* the stream proxy's parallel reading: the player's Range, request sizes, when a connection is added */
 +#include "core/hpar.h"
 +#include <stdio.h>
@@ -1585,6 +1679,18 @@ index 00000000..fc43150d
 +  for (int i = 0; i < 10; i++)
 +    a = hp_more(a, 30, 30);
 +  CHECK(a == HP_MAX);
++  /* which files: by rate once the length is known, by size before */
++  CHECK(hp_use(0, 0) == -1);
++  CHECK(hp_use(-1, 7200) == -1);
++  CHECK(hp_use(81278321622LL, 9391.8) == 1); /* a remux: 69 Mb/s */
++  CHECK(hp_use(32200000000LL, 9382) == 1); /* a 4K WEB-DL: 27 Mb/s */
++  CHECK(hp_use(6000000000LL, 7200) == 0); /* 6 GB over 2 h: 6.7 Mb/s */
++  CHECK(hp_use(3500000000LL, 1200) == 1); /* 3.5 GB over 20 min: 23 Mb/s, under the size rule's 4 GiB */
++  CHECK(hp_use(2500000000LL, 1000) == 1); /* exactly 20 Mb/s */
++  CHECK(hp_use(2499999999LL, 1000) == 0);
++  CHECK(hp_use(HP_MIN_SIZE, 0) == 1); /* length not known: by size */
++  CHECK(hp_use(HP_MIN_SIZE - 1, 0) == 0);
++  CHECK(hp_use(HP_MIN_SIZE, -5) == 1); /* (a nonsense length counts as none) */
 +  if (!bad)
 +    printf("hpar: all passed\n");
 +  return bad != 0;
@@ -1775,3 +1881,17 @@ index 196da44d..c451ec66 100644
      cJSON_Delete(j);
    }
    free(out);
+diff --git a/tests/webos-reload/reload_test.c b/tests/webos-reload/reload_test.c
+index aafedbf8..78b224d2 100644
+--- a/tests/webos-reload/reload_test.c
++++ b/tests/webos-reload/reload_test.c
+@@ -21,6 +21,9 @@ int hproxy_url(const char *u, const char *a, const char *b, char *out, size_t ca
+   (void)u, (void)a, (void)b, (void)out, (void)cap;
+   return 0;
+ }
++void hproxy_duration(const char *u, double secs) {
++  (void)u, (void)secs;
++}
+ int hls_conv_state(char *out, size_t cap) {
+   (void)out, (void)cap;
+   return 0;
